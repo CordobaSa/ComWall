@@ -1,0 +1,44 @@
+# Dependencias y artefactos de build
+node_modules/
+.next/
+.open-next/
+.wrangler/
+dist/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Secretos: nunca se versionan (el repo es público)
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+service-account*.json
+
+# Estado del bus: se versiona en la rama ops/state.
+# En las ramas de código estas rutas son solo una vista local de lectura.
+.orchestrator/board.json
+.orchestrator/queue/
+.orchestrator/handoffs/
+.orchestrator/.local/
+
+# Por máquina
+.claude/settings.local.json
+.claude/worktrees/
+.gemini/
+supabase/.temp/
+supabase/.branches/
+
+# Editor y sistema
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log

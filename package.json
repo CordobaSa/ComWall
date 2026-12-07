@@ -1,0 +1,10 @@
+{
+  "name": "command-wall",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Command Wall: consola personal de protocolos con autorización humana obligatoria.",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {}
+}
