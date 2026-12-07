@@ -609,6 +609,6 @@ La ejecuta Claude en una sesión directa (aún no existe bus). Cada ticket termi
 
 | Ticket | Estado |
 |---|---|
-| `F0-001` Higiene del repo | Hecho: commit inicial, ramas `main` y `develop`, remoto `origin`, archivos de higiene y esqueleto de carpetas. Pendiente en GitHub: ruleset de protección de `main`. La rama `ops/state` la crea el bus en `F0-006`; los hooks de Git llegan con `F0-004` y `F0-010`. |
+| `F0-001` Higiene del repo | Hecho: commit inicial, ramas `main` y `develop`, remoto `origin`, archivos de higiene y esqueleto de carpetas. Ruleset `main-protegida` activo en GitHub (sin borrado, sin force-push, PR obligatorio), definido en `.github/rulesets/main-protegida.json`; la comprobación de CI obligatoria se le añade en `F0-011`. La rama `ops/state` la crea el bus en `F0-006`; los hooks de Git llegan con `F0-004` y `F0-010`. |
 | `F0-003` Constitución | Hecho: `PROJECT_CONSTITUTION.md`, `CLAUDE.md`, `AGENTS.md`. Falta comprobar que ambos orquestadores la cargan. |
 | `F0-002` Spikes | Siguiente. Sus resultados fijan los detalles de `F0-006` a `F0-009`. |
