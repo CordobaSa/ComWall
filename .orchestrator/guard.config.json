@@ -104,6 +104,8 @@
         { "pattern": ".orchestrator/scripts/guard-vektor-rules.mjs", "fix": "El guardrail solo lo cambia una persona. Describe el cambio en tu handoff." },
         { "pattern": ".orchestrator/scripts/lib/guard/**", "fix": "El guardrail solo lo cambia una persona. Describe el cambio en tu handoff." },
         { "pattern": ".orchestrator/scripts/lib/{paths,glob}.mjs", "fix": "El guardrail importa estas librerías: solo las cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": "{.gitleaks.toml,.gitleaksignore}", "fix": "Las excepciones del detector de secretos solo las cambia una persona. Describe el caso en tu handoff." },
+        { "pattern": ".github/workflows/**", "fix": "Los workflows de CI y despliegue solo los cambia una persona. Describe el cambio en tu handoff." },
         { "pattern": ".orchestrator/.local/**", "fix": "Identidad de máquina, registros y outbox del bus: solo los escribe el bus. Usa las herramientas mcp__agent-bus__* o npm run bus." }
       ]
     },

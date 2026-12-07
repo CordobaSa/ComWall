@@ -1,0 +1,19 @@
+# Configuración de gitleaks para Command Wall.
+# Parte de las reglas por defecto y solo añade excepciones acotadas y justificadas.
+# Solo la cambia una persona (el guardrail lo protege frente a agentes, regla R6).
+title = "Command Wall"
+
+[extend]
+useDefault = true
+
+# El espejo de skills guarda el SHA-256 de cada archivo copiado. La regla
+# generic-api-key confunde un hash con una clave cuando la ruta del archivo
+# contiene palabras como "tokens". La excepción exige a la vez la ruta exacta
+# del lock y que lo detectado sea un hash hexadecimal de 64 caracteres:
+# cualquier otro valor en ese archivo sigue saltando.
+[[allowlists]]
+description = "Hashes SHA-256 del espejo de skills (.skills-lock.json)"
+condition = "AND"
+paths = ['''(^|/)\.claude/skills/\.skills-lock\.json$''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']

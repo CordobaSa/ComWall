@@ -1,0 +1,31 @@
+# Command Wall: Dependabot (F0-011).
+#
+# AVISO (ADR 0001, "GitHub y SHA-256"): el repo usa objetos SHA-256 y ninguna
+# fuente oficial confirma que Dependabot lo soporte. Este archivo es un extra a
+# comprobar cuando se active; la barrera real de dependencias es "npm audit" en
+# la compuerta de CI, que no depende de Dependabot.
+#
+# Las actualizaciones van a develop (la rama de integración), nunca a main.
+# Para github-actions, Dependabot mantiene el formato "@<sha> # vX.Y.Z".
+
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: 'deps'
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: 'ci'

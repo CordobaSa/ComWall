@@ -1,0 +1,107 @@
+# Command Wall: despliegue de vista previa (F0-011).
+#
+# Inerte hasta WK1: los dos jobs se saltan mientras la variable del repo
+# DEPLOY_ENABLED no valga exactamente 'true'.
+#
+# Por qué "needs" sobre la compuerta reutilizada y no workflow_run:
+# - Despliega exactamente el commit que acaba de pasar la compuerta, con la
+#   misma versión de los workflows que trae ese commit.
+# - workflow_run corre en el contexto de la rama por defecto con acceso a
+#   secretos y se dispara también al terminar ejecuciones de PR (de forks
+#   incluidos); habría que filtrar evento, repo de origen y SHA a mano.
+# - Coste: la compuerta corre dos veces por push a develop (CI y aquí). En un
+#   repo público los minutos de Actions en runners estándar no cuestan.
+#
+# Secretos (plan 2.7): CLOUDFLARE_API_TOKEN y CLOUDFLARE_ACCOUNT_ID, solo en
+# el paso que despliega. NEXT_PUBLIC_* vienen de variables del entorno
+# "preview" de GitHub y nunca son secretos.
+
+name: Deploy preview
+
+on:
+  push:
+    branches:
+      - develop
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-preview
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: ci
+    if: vars.DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/ci-quality-gate.yml
+    permissions:
+      contents: read
+
+  deploy:
+    name: deploy-preview
+    needs: ci
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: preview
+    permissions:
+      contents: read
+    env:
+      NPM_CONFIG_FUND: 'false'
+      NPM_CONFIG_UPDATE_NOTIFIER: 'false'
+      NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+      NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${{ vars.NEXT_PUBLIC_VAPID_PUBLIC_KEY }}
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Sin caché: setup-node v7 la activa sola si package.json declara
+      # packageManager, y un despliegue con secretos no debe restaurar una
+      # caché que hayan escrito otras ejecuciones.
+      - name: Node desde .nvmrc
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # Con DEPLOY_ENABLED activo, que falte la app es un error de
+      # configuración: falla en vez de dar un despliegue vacío por bueno.
+      - name: Comprobar que la app está lista
+        run: |
+          missing=0
+          for f in package-lock.json wrangler.jsonc; do
+            if [ ! -f "$f" ]; then
+              echo "::error title=deploy-preview::Falta ${f}. Desactiva DEPLOY_ENABLED hasta que WK1-FND-001 lo añada."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Dependencias
+        run: npm ci
+
+      - name: Herramientas locales presentes
+        run: |
+          for b in opennextjs-cloudflare wrangler; do
+            if [ ! -x "node_modules/.bin/${b}" ]; then
+              echo "::error title=deploy-preview::${b} no está en las dependencias locales (se invoca con npx --no-install)."
+              exit 1
+            fi
+          done
+
+      - name: Build de OpenNext
+        run: npx --no-install opennextjs-cloudflare build
+
+      # Mecanismo de vista previa [validar en WK1-FND-001]: entorno "preview"
+      # de wrangler.jsonc (Worker aparte, sin crons). Nunca sin --env.
+      - name: Despliegue con wrangler (entorno preview)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --no-install wrangler deploy --env preview

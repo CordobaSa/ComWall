@@ -1,0 +1,160 @@
+# Command Wall: compuerta de calidad (F0-011).
+#
+# El job "quality-gate" es el check obligatorio del ruleset de main
+# (.github/rulesets/main-protegida.json). Si cambias su "name", cambia también
+# el ruleset en el mismo PR, o main quedará esperando un check que no existe.
+#
+# Seguridad:
+# - Solo permiso de lectura. Sin secretos. Sin pull_request_target: el código
+#   de un PR nunca corre con permisos de escritura ni con secretos.
+# - Toda acción va fijada por SHA completo. actions/checkout >= v6.0.3 porque el
+#   repo usa objetos SHA-256 (ADR 0001); se fija en v7.0.1.
+# - gitleaks es el binario oficial verificado por checksum, no gitleaks-action.
+#
+# ops/state nunca dispara: no está en la lista de ramas de push y no es una
+# rama destino de PR.
+
+name: CI quality gate
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+      - 'feat/**'
+      - 'arch/**'
+  pull_request:
+    branches:
+      - develop
+      - main
+  # Lo reutilizan deploy-preview.yml y deploy-production.yml para desplegar
+  # solo un commit que acaba de pasar esta misma compuerta.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # En ramas de ticket y PR el grupo es la ref y se cancela la ejecución
+  # anterior. En develop y main el grupo es el commit: un grupo por ref haría
+  # que GitHub cancelara la ejecución pendiente cuando llega una tercera
+  # (aunque cancel-in-progress sea false) y ese commit se quedaría sin veredicto.
+  group: ci-${{ github.workflow }}-${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/main' }}
+
+env:
+  GITLEAKS_VERSION: '8.30.1'
+  # SHA-256 de gitleaks_8.30.1_linux_x64.tar.gz según
+  # gitleaks_8.30.1_checksums.txt de la release oficial v8.30.1 de gitleaks/gitleaks.
+  GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_UPDATE_NOTIFIER: 'false'
+
+jobs:
+  quality-gate:
+    name: quality-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (historial completo para gitleaks)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Node desde .nvmrc
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Formato de objetos del repo
+        run: |
+          echo "Formato de objetos: $(git rev-parse --show-object-format)"
+          git --version
+          node --version
+
+      # --- Barrera de secretos sobre todo el historial ---------------------
+      - name: gitleaks (binario oficial con checksum, historial completo)
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/gitleaks"
+          mkdir -p "$dir"
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 \
+            --output "${dir}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  ${dir}/${archive}" | sha256sum --check --strict -
+          tar -xzf "${dir}/${archive}" -C "$dir" gitleaks
+          "${dir}/gitleaks" version
+          "${dir}/gitleaks" git . --log-opts="--all" --redact --verbose --no-banner --exit-code 1
+
+      # --- Orquestador: Node puro, sin dependencias, antes de npm ci --------
+      # Van antes de "npm ci" porque su "prepare" regenera el espejo de skills
+      # y ocultaría una deriva entre .agents/skills y .claude/skills.
+      - name: Guardrail (guard --audit)
+        run: node .orchestrator/scripts/guard-vektor-rules.mjs --audit
+
+      - name: Espejo de skills (sync-skills --check)
+        run: node .orchestrator/scripts/sync-skills.mjs --check
+
+      - name: validate-orchestrator (obligatorio en cuanto exista)
+        run: |
+          script=.orchestrator/scripts/validate-orchestrator.mjs
+          if [ -f "$script" ]; then
+            node "$script"
+          else
+            echo "::notice title=validate-orchestrator::${script} aún no existe (llega con F0-009). Paso omitido; cuando exista será obligatorio."
+          fi
+
+      - name: validate-data-map (obligatorio en cuanto exista)
+        run: |
+          script=.orchestrator/scripts/validate-data-map.mjs
+          if [ -f "$script" ]; then
+            node "$script"
+          else
+            echo "::notice title=validate-data-map::${script} aún no existe (llega con WK1-SEC-000). Paso omitido; cuando exista será obligatorio."
+          fi
+
+      - name: Pruebas del orquestador
+        run: npm run test:orchestrator
+
+      # --- Aplicación: --if-present hasta WK1 -------------------------------
+      - name: Dependencias (npm ci si hay lockfile)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            echo "::notice title=npm ci::No hay package-lock.json todavía (llega con WK1). Sin dependencias que instalar."
+          fi
+
+      - name: Scripts de la app presentes
+        run: |
+          for s in typecheck lint test build; do
+            if node -e "const p=require('./package.json');process.exit(p.scripts&&p.scripts[process.argv[1]]?0:1)" "$s"; then
+              echo "script \"$s\": presente"
+            else
+              echo "::notice title=npm run ${s}::El script \"${s}\" no existe todavía; el paso se omite (--if-present hasta WK1)."
+            fi
+          done
+
+      - name: Tipos (tsc --noEmit)
+        run: npm run typecheck --if-present
+
+      - name: ESLint
+        run: npm run lint --if-present
+
+      - name: Vitest
+        run: npm run test --if-present
+
+      - name: Build
+        run: npm run build --if-present
+
+      - name: npm audit (si hay lockfile)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm audit --audit-level=high
+          else
+            echo "::notice title=npm audit::No hay package-lock.json todavía; nada que auditar."
+          fi
