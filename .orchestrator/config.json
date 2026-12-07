@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "state_branch": "ops/state",
+  "remote": "origin",
+  "max_hops": 3,
+  "max_gate_attempts": 3,
+  "lease_hours": 4,
+  "cas_max_retries": 5,
+  "dispatch": {
+    "max_per_machine_per_day": 20,
+    "max_parallel": 2,
+    "claude_max_turns": 80,
+    "claude_timeout_minutes": 30
+  },
+  "gemini_transport": "agy",
+  "allow_publish_without_gate": false,
+  "bot_identity": {
+    "name": "vektor-bus",
+    "email": "vektor-bus@invalid"
+  }
+}

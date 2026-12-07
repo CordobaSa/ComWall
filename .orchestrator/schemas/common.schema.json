@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "common.schema.json",
+  "title": "Definiciones compartidas por los esquemas del bus",
+  "$defs": {
+    "ticket_id": {
+      "type": "string",
+      "pattern": "^[A-Z0-9]+(-[A-Z0-9]+)+$",
+      "maxLength": 64
+    },
+    "orchestrator": {
+      "type": "string",
+      "enum": ["claude", "gemini"]
+    },
+    "machine_id": {
+      "type": "string",
+      "pattern": "^m_[0-9a-f]{4,32}$"
+    },
+    "datetime": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "subagent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,63}$"
+    },
+    "repo_path": {
+      "description": "Ruta o patrón glob relativo al repo, con '/', sin '..' ni ruta absoluta.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^(?![/~])(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*/)?\\.\\.(?:/|$)).+$"
+    },
+    "repo_paths": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/repo_path" },
+      "uniqueItems": true,
+      "maxItems": 200
+    },
+    "acceptance_criterion": {
+      "type": "object",
+      "required": ["id", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "verify": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/acceptance_criterion" },
+      "maxItems": 50
+    },
+    "ticket_status": {
+      "type": "string",
+      "enum": ["backlog", "ready", "claimed", "in_progress", "review", "awaiting_browser_qa", "approved", "merged", "gate_failed", "blocked"]
+    },
+    "envelope_status": {
+      "type": "string",
+      "enum": ["queued", "dispatched", "consumed", "failed", "circuit_open"]
+    },
+    "envelope_id": {
+      "type": "string",
+      "pattern": "^env_[0-9A-Za-z]{8,40}$"
+    }
+  }
+}

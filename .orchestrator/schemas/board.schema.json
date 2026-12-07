@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "board.schema.json",
+  "title": "Tablero (board.json en ops/state)",
+  "type": "object",
+  "required": ["schema_version", "tickets"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "tickets": {
+      "type": "object",
+      "propertyNames": { "$ref": "common.schema.json#/$defs/ticket_id" },
+      "additionalProperties": { "$ref": "#/$defs/ticket" }
+    }
+  },
+  "$defs": {
+    "lease": {
+      "type": "object",
+      "required": ["orchestrator", "machine_id", "lease_until"],
+      "additionalProperties": false,
+      "properties": {
+        "orchestrator": { "$ref": "common.schema.json#/$defs/orchestrator" },
+        "machine_id": { "$ref": "common.schema.json#/$defs/machine_id" },
+        "lease_until": { "$ref": "common.schema.json#/$defs/datetime" }
+      }
+    },
+    "ticket": {
+      "type": "object",
+      "required": ["status", "lease", "hops", "circuit_open", "blocked_reason", "gate_attempts", "updated_at"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "$ref": "common.schema.json#/$defs/ticket_status" },
+        "lease": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/lease" }] },
+        "allowed_files": {
+          "description": "Copia de los allowed_files de la definición en el momento del reclamo (para detectar solapes aunque la definición cambie).",
+          "$ref": "common.schema.json#/$defs/repo_paths"
+        },
+        "hops": {
+          "description": "Sobres encolados desde el último reset del circuito; el siguiente sobre lleva este hop_count.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "circuit_open": { "type": "boolean" },
+        "blocked_reason": { "type": ["string", "null"], "maxLength": 500 },
+        "blocked_from": {
+          "oneOf": [{ "type": "null" }, { "$ref": "common.schema.json#/$defs/ticket_status" }]
+        },
+        "gate_attempts": { "type": "integer", "minimum": 0 },
+        "last_gate": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["passed", "at", "machine_id"],
+              "additionalProperties": false,
+              "properties": {
+                "passed": { "type": "boolean" },
+                "at": { "$ref": "common.schema.json#/$defs/datetime" },
+                "machine_id": { "$ref": "common.schema.json#/$defs/machine_id" }
+              }
+            }
+          ]
+        },
+        "branch": {
+          "description": "Rama del ticket: feat/<ID> o arch/<ID>. publish_handoff solo sube a esta rama.",
+          "type": "string",
+          "pattern": "^(feat|arch)/[A-Z0-9]+(-[A-Z0-9]+)+$",
+          "maxLength": 120
+        },
+        "updated_at": { "$ref": "common.schema.json#/$defs/datetime" }
+      }
+    }
+  }
+}

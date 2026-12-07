@@ -12,6 +12,10 @@
     "skills:check": "node .orchestrator/scripts/sync-skills.mjs --check",
     "test:orchestrator": "node --test \".orchestrator/scripts/__tests__/**/*.test.mjs\"",
     "guard:audit": "node .orchestrator/scripts/guard-vektor-rules.mjs --audit",
-    "guard:staged": "node .orchestrator/scripts/guard-vektor-rules.mjs --audit --staged"
+    "guard:staged": "node .orchestrator/scripts/guard-vektor-rules.mjs --audit --staged",
+    "bus": "node .orchestrator/scripts/bus.mjs",
+    "bus:init": "node .orchestrator/scripts/bus.mjs init",
+    "bus:sync": "node .orchestrator/scripts/bus.mjs sync",
+    "bus:status": "node .orchestrator/scripts/bus.mjs status"
   }
 }

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "queue.schema.json",
+  "title": "Cola de sobres (queue/to-claude.json, queue/to-gemini.json en ops/state)",
+  "type": "object",
+  "required": ["schema_version", "envelopes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "envelopes": {
+      "type": "array",
+      "items": { "$ref": "envelope.schema.json" }
+    }
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ticket-defs.schema.json",
+  "title": "Definiciones de tickets (.orchestrator/contracts/tickets/<NOMBRE>.json)",
+  "type": "object",
+  "required": ["schema_version", "tickets"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "tickets": {
+      "type": "array",
+      "maxItems": 500,
+      "items": { "$ref": "#/$defs/ticket" }
+    }
+  },
+  "$defs": {
+    "ticket": {
+      "type": "object",
+      "required": ["id", "title", "orchestrator", "assigned_subagent", "allowed_files", "acceptance_criteria"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/ticket_id" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "orchestrator": { "$ref": "common.schema.json#/$defs/orchestrator" },
+        "assigned_subagent": { "$ref": "common.schema.json#/$defs/subagent" },
+        "allowed_files": {
+          "description": "Al menos un patrón: un ticket sin archivos propios no puede entregar nada.",
+          "$ref": "common.schema.json#/$defs/repo_paths",
+          "minItems": 1
+        },
+        "depends_on": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/ticket_id" },
+          "uniqueItems": true,
+          "maxItems": 50
+        },
+        "read_context": { "$ref": "common.schema.json#/$defs/repo_paths" },
+        "acceptance_criteria": {
+          "$ref": "common.schema.json#/$defs/acceptance_criteria",
+          "minItems": 1
+        },
+        "requires_browser_qa": {
+          "description": "Opcional: si es true, un approve del revisor lleva el ticket a awaiting_browser_qa.",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

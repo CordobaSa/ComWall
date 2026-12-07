@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "envelope.schema.json",
+  "title": "Sobre del bus (sección 3.3 del plan)",
+  "type": "object",
+  "required": [
+    "schema_version", "envelope_id", "parent_envelope_id", "ticket_id", "from", "to", "intent",
+    "assigned_subagent", "branch", "base_ref", "allowed_files", "read_context", "acceptance_criteria",
+    "findings", "hop_count", "max_hops", "attempt", "status", "created_at", "created_by", "dispatched_by"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "envelope_id": { "$ref": "common.schema.json#/$defs/envelope_id" },
+    "parent_envelope_id": {
+      "oneOf": [{ "type": "null" }, { "$ref": "common.schema.json#/$defs/envelope_id" }]
+    },
+    "ticket_id": { "$ref": "common.schema.json#/$defs/ticket_id" },
+    "from": { "$ref": "common.schema.json#/$defs/orchestrator" },
+    "to": { "$ref": "common.schema.json#/$defs/orchestrator" },
+    "intent": { "type": "string", "enum": ["build", "fix", "review", "browser_qa", "security_audit"] },
+    "assigned_subagent": { "$ref": "common.schema.json#/$defs/subagent" },
+    "branch": { "type": "string", "pattern": "^(feat|arch)/[A-Z0-9]+(-[A-Z0-9]+)+$" },
+    "base_ref": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$" },
+    "allowed_files": { "$ref": "common.schema.json#/$defs/repo_paths", "minItems": 1 },
+    "read_context": { "$ref": "common.schema.json#/$defs/repo_paths" },
+    "acceptance_criteria": { "$ref": "common.schema.json#/$defs/acceptance_criteria" },
+    "findings": {
+      "type": "array",
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "hop_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+    "max_hops": { "type": "integer", "minimum": 1, "maximum": 20 },
+    "attempt": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "status": { "$ref": "common.schema.json#/$defs/envelope_status" },
+    "created_at": { "$ref": "common.schema.json#/$defs/datetime" },
+    "created_by": {
+      "type": "object",
+      "required": ["orchestrator", "machine_id"],
+      "additionalProperties": false,
+      "properties": {
+        "orchestrator": { "$ref": "common.schema.json#/$defs/orchestrator" },
+        "machine_id": { "$ref": "common.schema.json#/$defs/machine_id" }
+      }
+    },
+    "dispatched_by": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["machine_id", "at"],
+          "additionalProperties": false,
+          "properties": {
+            "machine_id": { "$ref": "common.schema.json#/$defs/machine_id" },
+            "at": { "$ref": "common.schema.json#/$defs/datetime" }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "finding": {
+      "description": "Hallazgo del revisor: referencia un criterio (ac_id) o un archivo (file).",
+      "type": "object",
+      "required": ["text"],
+      "additionalProperties": false,
+      "properties": {
+        "ac_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$" },
+        "file": { "$ref": "common.schema.json#/$defs/repo_path" },
+        "line": { "type": "integer", "minimum": 1 },
+        "severity": { "type": "string", "enum": ["blocker", "major", "minor", "info"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 }
+      },
+      "anyOf": [{ "required": ["ac_id"] }, { "required": ["file"] }]
+    }
+  }
+}

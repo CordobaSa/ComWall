@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "handoff.schema.json",
+  "title": "Entrada del historial de un ticket (handoffs/<TICKET>/<NNNN>.json en ops/state)",
+  "type": "object",
+  "required": ["schema_version", "ticket_id", "seq", "subject", "by", "machine_id", "from", "to", "reason", "at"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "ticket_id": { "$ref": "common.schema.json#/$defs/ticket_id" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "subject": {
+      "description": "ticket: cambio de estado del ticket; envelope: cambio de estado de un sobre; lease: cambio de arriendo sin cambio de estado.",
+      "type": "string",
+      "enum": ["ticket", "envelope", "lease"]
+    },
+    "by": { "type": "string", "enum": ["claude", "gemini", "human", "bus"] },
+    "machine_id": { "$ref": "common.schema.json#/$defs/machine_id" },
+    "from": { "type": ["string", "null"], "pattern": "^[a-z_]{1,40}$" },
+    "to": { "type": "string", "pattern": "^[a-z_]{1,40}$" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "at": { "$ref": "common.schema.json#/$defs/datetime" },
+    "envelope_id": { "$ref": "common.schema.json#/$defs/envelope_id" },
+    "previous_lease": {
+      "oneOf": [{ "type": "null" }, { "$ref": "board.schema.json#/$defs/lease" }]
+    },
+    "summary": { "type": "string", "maxLength": 8000 },
+    "evidence": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": ["ac_id", "evidence"],
+        "additionalProperties": false,
+        "properties": {
+          "ac_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$" },
+          "evidence": { "type": "string", "minLength": 1, "maxLength": 4000 }
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": ["passed", "attempt", "report"],
+      "additionalProperties": false,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "attempt": { "type": "integer", "minimum": 1 },
+        "report": { "type": "string", "maxLength": 12000 }
+      }
+    },
+    "branch": { "type": "string", "pattern": "^(feat|arch)/[A-Z0-9]+(-[A-Z0-9]+)+$", "maxLength": 120 },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" }
+  }
+}

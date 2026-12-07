@@ -1,0 +1,557 @@
+#!/usr/bin/env node
+// Servidor MCP del bus (stdio, JSON-RPC 2.0, un mensaje JSON por línea).
+//
+// stdout SOLO lleva mensajes del protocolo; los registros van a
+// .orchestrator/.local/logs/. Quién llama sale de VEKTOR_ORCHESTRATOR
+// (claude|gemini) en el entorno del servidor; la máquina, de lib/machine.
+// Raíz del repo: VEKTOR_REPO_ROOT o, si no, la del checkout que contiene este
+// script (import.meta.url), nunca la del directorio de trabajo (plan 3.2, ADR 0001).
+//
+// Herramientas: read_board, claim_ticket, publish_handoff, dispatch_to_claude,
+// dispatch_to_gemini. reset-circuit NO existe aquí: solo una persona, por CLI.
+
+import { existsSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { activeTicket, isMainModule, runOp } from './bus.mjs';
+import {
+  DefinitionsError, INTENTS, PreconditionError, SUBAGENTS, branchFor, defaultIds, loadDefinitions, missingDependencies,
+  prepareState, publishHandoff,
+} from './lib/board.mjs';
+import { GitError, listOutbox, loadConfig, materializeView, readState, runGit } from './lib/git-state.mjs';
+import { createLogger } from './lib/log.mjs';
+import { loadMachine } from './lib/machine.mjs';
+import { SCRIPT_REPO_ROOT, currentBranch } from './lib/paths.mjs';
+import { formatErrors, validate } from './lib/schema.mjs';
+
+export const SUPPORTED_PROTOCOLS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
+export const DEFAULT_PROTOCOL = '2025-06-18';
+const SERVER_INFO = { name: 'agent-bus', title: 'Bus VEKTOR', version: '0.1.0' };
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+const root = process.env.VEKTOR_REPO_ROOT ? resolve(process.env.VEKTOR_REPO_ROOT) : SCRIPT_REPO_ROOT;
+const caller = ['claude', 'gemini'].includes(process.env.VEKTOR_ORCHESTRATOR) ? process.env.VEKTOR_ORCHESTRATOR : null;
+const log = createLogger(root, 'mcp');
+
+// Nada que no sea protocolo puede llegar a stdout: cualquier console.* va al registro.
+for (const m of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
+  console[m] = (...a) => log.warn(`console.${m}: ${a.map(String).join(' ')}`);
+}
+
+// ---------------------------------------------------------------------------
+// Herramientas
+
+const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
+const TICKET_ID = str('ID del ticket, p. ej. WK1-HUD-001.', { pattern: '^[A-Z0-9]+(-[A-Z0-9]+)+$' });
+const AC_ITEMS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    required: ['id', 'text'],
+    additionalProperties: false,
+    properties: { id: str('ID del criterio (AC1...)'), text: str('Texto del criterio'), verify: str('Comando de verificación opcional') },
+  },
+};
+const dispatchSchema = (to) => ({
+  type: 'object',
+  required: ['ticket_id', 'intent', 'assigned_subagent'],
+  additionalProperties: false,
+  properties: {
+    ticket_id: TICKET_ID,
+    intent: str('Qué se pide.', { enum: INTENTS }),
+    assigned_subagent: str(`Subagente de ${to} que hará el trabajo.`, { enum: SUBAGENTS[to] }),
+    acceptance_criteria: { ...AC_ITEMS, description: 'Opcional: por defecto, los criterios de la definición del ticket.' },
+    findings: {
+      type: 'array',
+      description: 'Hallazgos del revisor; cada uno referencia un criterio (ac_id) o un archivo (file).',
+      items: {
+        type: 'object',
+        required: ['text'],
+        additionalProperties: false,
+        properties: {
+          ac_id: str('Criterio afectado'),
+          file: str('Archivo afectado, relativo al repo con /'),
+          line: { type: 'integer', minimum: 1 },
+          severity: str('Gravedad', { enum: ['blocker', 'major', 'minor', 'info'] }),
+          text: str('Qué hay que corregir'),
+        },
+      },
+    },
+    read_context: { type: 'array', items: str('Ruta relativa al repo'), description: 'Opcional: archivos que debe leer el receptor.' },
+    parent_envelope_id: str('Sobre al que responde este (si responde a uno).'),
+  },
+});
+
+export const TOOLS = [
+  {
+    name: 'read_board',
+    title: 'Leer el tablero',
+    description:
+      'Sincroniza el tablero del bus y devuelve los tickets, los sobres pendientes para quien llama y el último evento de cada ticket. Solo lectura.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'claim_ticket',
+    title: 'Reclamar un ticket',
+    description:
+      'Reclama un ticket (dependencias en merged, sin arriendo vigente de otra máquina, circuito cerrado y sin solape de allowed_files con otro ticket en curso). Atómico entre máquinas. Requiere conexión.',
+    inputSchema: { type: 'object', required: ['ticket_id'], additionalProperties: false, properties: { ticket_id: TICKET_ID } },
+  },
+  {
+    name: 'publish_handoff',
+    title: 'Publicar handoff',
+    description:
+      'Ejecuta la compuerta de calidad del ticket; si pasa, sube la rama, registra el handoff con la evidencia de cada criterio y encola la revisión para el otro orquestador. Si falla, devuelve los errores para corregirlos.',
+    inputSchema: {
+      type: 'object',
+      required: ['ticket_id', 'summary', 'evidence'],
+      additionalProperties: false,
+      properties: {
+        ticket_id: TICKET_ID,
+        summary: str('Qué cambiaste, en una o dos frases.'),
+        evidence: {
+          type: 'array',
+          description: 'Una entrada por criterio de aceptación: comando ejecutado y resultado observado.',
+          items: {
+            type: 'object',
+            required: ['ac_id', 'evidence'],
+            additionalProperties: false,
+            properties: { ac_id: str('ID del criterio (AC1...)'), evidence: str('Evidencia verificable') },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'dispatch_to_claude',
+    title: 'Enviar sobre a Claude',
+    description:
+      'Valida y encola un sobre para el orquestador Claude. allowed_files sale siempre de la definición del ticket. Se rechaza si el circuito está abierto o hay solape de archivos.',
+    inputSchema: dispatchSchema('claude'),
+  },
+  {
+    name: 'dispatch_to_gemini',
+    title: 'Enviar sobre a Gemini',
+    description:
+      'Valida y encola un sobre para el orquestador Gemini. allowed_files sale siempre de la definición del ticket. Se rechaza si el circuito está abierto.',
+    inputSchema: dispatchSchema('gemini'),
+  },
+];
+
+class ToolError extends Error {
+  constructor(code, message, details) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
+function requireCaller(action) {
+  if (!caller) {
+    throw new ToolError(
+      'UNKNOWN_CALLER',
+      `No se puede ${action}: el servidor no sabe qué orquestador lo usa. La configuración MCP debe definir VEKTOR_ORCHESTRATOR=claude o gemini en el entorno del servidor.`,
+    );
+  }
+}
+
+function checkActiveTicket(ticketId) {
+  const active = activeTicket(root);
+  if (active && active !== ticketId) {
+    throw new ToolError(
+      'ACTIVE_TICKET_MISMATCH',
+      `Esta sesión trabaja en ${active} (por su rama o VEKTOR_TICKET) y no puede operar sobre ${ticketId}.`,
+    );
+  }
+}
+
+function requireArgs(args, keys) {
+  for (const k of keys) {
+    if (args?.[k] === undefined || args[k] === null || args[k] === '') {
+      throw new ToolError('BAD_ARGUMENT', `Falta el argumento obligatorio "${k}".`);
+    }
+  }
+}
+
+function ticketSummary(state, defs, id) {
+  const t = state.board.tickets[id];
+  const def = defs[id];
+  const last = state.handoffs[id]?.at(-1);
+  return {
+    id,
+    title: def?.title ?? null,
+    orchestrator: def?.orchestrator ?? null,
+    assigned_subagent: def?.assigned_subagent ?? null,
+    status: t?.status ?? 'backlog',
+    registered: !!t,
+    lease: t?.lease ?? null,
+    circuit_open: t?.circuit_open ?? false,
+    blocked_reason: t?.blocked_reason ?? null,
+    hops: t?.hops ?? 0,
+    missing_dependencies: def ? missingDependencies(state, def) : [],
+    last_event: last ? { by: last.by, from: last.from, to: last.to, reason: last.reason, at: last.at } : null,
+  };
+}
+
+async function toolReadBoard() {
+  const known = readState(root);
+  materializeView(root, known.state, { ref: known.ref, stale: known.stale });
+  let defs = {};
+  let definitionsError;
+  try {
+    defs = loadDefinitions(root);
+  } catch (err) {
+    definitionsError = err.message;
+  }
+  const ids = [...new Set([...Object.keys(known.state.board.tickets), ...Object.keys(defs)])].sort();
+  const mine = caller ? known.state.queues[`to-${caller}`].envelopes.filter((e) => ['queued', 'dispatched'].includes(e.status)) : [];
+  return {
+    ok: true,
+    stale: known.stale,
+    state_exists: known.exists,
+    ref: known.ref,
+    caller,
+    machine_id: loadMachine(root).machine_id,
+    active_ticket: activeTicket(root),
+    tickets: ids.map((id) => ticketSummary(known.state, defs, id)),
+    pending_for_caller: mine,
+    outbox_pending: listOutbox(root).length,
+    ...(definitionsError ? { definitions_error: definitionsError } : {}),
+    ...(known.stale ? { warning: 'Sin conexión: este es el último estado conocido.' } : {}),
+  };
+}
+
+async function toolClaim(args) {
+  requireCaller('reclamar un ticket');
+  requireArgs(args, ['ticket_id']);
+  checkActiveTicket(args.ticket_id);
+  const res = await runOp(root, 'claim', { ticket_id: args.ticket_id }, { orchestrator: caller });
+  const t = res.state.board.tickets[args.ticket_id];
+  const def = loadDefinitions(root)[args.ticket_id];
+  return {
+    ok: true,
+    ticket_id: args.ticket_id,
+    status: t.status,
+    lease: t.lease,
+    branch: t.branch,
+    allowed_files: def.allowed_files,
+    acceptance_criteria: def.acceptance_criteria,
+    attempts: res.attempts,
+    next: 'Trabaja solo dentro de allowed_files y termina con publish_handoff aportando evidencia de cada criterio.',
+  };
+}
+
+async function loadGate() {
+  const file = join(HERE, 'quality-gate.mjs');
+  if (!existsSync(file)) return null;
+  const mod = await import(pathToFileURL(file).href);
+  if (typeof mod.runGate !== 'function') {
+    throw new ToolError('GATE_UNAVAILABLE', 'quality-gate.mjs no exporta runGate({root, ticketId, def}); no se puede publicar.');
+  }
+  return mod.runGate;
+}
+
+async function toolPublish(args) {
+  requireCaller('publicar un handoff');
+  requireArgs(args, ['ticket_id', 'summary', 'evidence']);
+  checkActiveTicket(args.ticket_id);
+  const config = loadConfig(root);
+  const defs = loadDefinitions(root);
+  const def = defs[args.ticket_id];
+  if (!def) throw new ToolError('TICKET_NOT_DEFINED', `El ticket ${args.ticket_id} no está definido en esta rama.`);
+  const machine = loadMachine(root);
+
+  // Comprobación previa barata (arriendo, estado, evidencia) antes de la compuerta, que es cara.
+  const known = readState(root);
+  const ctx = { machine_id: machine.machine_id, orchestrator: caller, config };
+  try {
+    publishHandoff(prepareState(known.state, defs, ctx), defs, { ...args, gate: { passed: true, report: '' } }, ctx);
+  } catch (err) {
+    // Los rechazos que deben quedar registrados (p. ej. el circuito) los guarda la operación real.
+    if (!(err instanceof PreconditionError) || !err.state) throw err;
+  }
+
+  // Compuerta: no existe handoff sin compuerta.
+  const runGate = await loadGate();
+  let gate;
+  if (runGate) {
+    const r = await runGate({ root, ticketId: args.ticket_id, def });
+    gate = { passed: !!r?.passed, report: String(r?.report ?? '') };
+  } else if (config.allow_publish_without_gate) {
+    gate = { passed: true, report: 'Compuerta no instalada (quality-gate.mjs, F0-008): publicado sin compuerta porque config.allow_publish_without_gate = true.' };
+  } else {
+    throw new ToolError(
+      'GATE_UNAVAILABLE',
+      'No se puede publicar: la compuerta de calidad (.orchestrator/scripts/quality-gate.mjs, ticket F0-008) no está instalada en este checkout y config.allow_publish_without_gate es false. No existe handoff sin compuerta: espera a F0-008 o pide a una persona que cambie la configuración.',
+    );
+  }
+
+  // Rama del ticket: se sube el commit actual (sin forzar) si la compuerta pasó.
+  // Siempre la que dicta la definición, nunca un valor leído del tablero.
+  let push;
+  const branch = branchFor(def);
+  if (gate.passed) {
+    const current = currentBranch(root);
+    if (current && current !== branch && !current.startsWith('wt/')) {
+      throw new ToolError('WRONG_BRANCH', `Estás en la rama ${current}; el handoff de ${args.ticket_id} se publica desde ${branch} (o un worktree wt/*).`);
+    }
+    const head = runGit(root, ['rev-parse', 'HEAD']);
+    if (head.status !== 0) throw new ToolError('NO_COMMIT', 'No hay ningún commit en HEAD: confirma tus cambios antes de publicar.');
+    push = { commit: head.stdout.toString('utf8').trim(), ref: branch };
+  }
+
+  const opArgs = {
+    ticket_id: args.ticket_id,
+    summary: args.summary,
+    evidence: args.evidence,
+    gate,
+    branch,
+    ...(push ? { commit: push.commit } : {}),
+    envelope_id: defaultIds().envelope(),
+  };
+  const res = await runOp(root, 'publish', opArgs, { orchestrator: caller, push });
+  return {
+    ok: true,
+    ticket_id: args.ticket_id,
+    status: res.queued_offline ? 'pendiente (sin conexión)' : res.state.board.tickets[args.ticket_id].status,
+    envelope_id: opArgs.envelope_id,
+    to: caller === 'claude' ? 'gemini' : 'claude',
+    branch,
+    commit: push?.commit ?? null,
+    ...(res.queued_offline
+      ? { queued_offline: true, message: 'Sin conexión: el handoff se guardó en el outbox y se enviará en la próxima sincronización.' }
+      : { message: 'Handoff publicado: la revisión queda en cola para el otro orquestador.' }),
+  };
+}
+
+async function toolDispatch(to, args) {
+  requireCaller('despachar un sobre');
+  requireArgs(args, ['ticket_id', 'intent', 'assigned_subagent']);
+  // Una sesión de Claude trabaja en un solo ticket (rama feat/<ID> o
+  // VEKTOR_TICKET): no puede mover sobres ni estados de otros. Gemini coordina
+  // varios tickets desde el checkout principal y no tiene esa restricción.
+  if (caller === 'claude') checkActiveTicket(args.ticket_id);
+  const envelope = {
+    envelope_id: defaultIds().envelope(),
+    ticket_id: args.ticket_id,
+    to,
+    intent: args.intent,
+    assigned_subagent: args.assigned_subagent,
+    parent_envelope_id: args.parent_envelope_id ?? null,
+  };
+  // allowed_files NO se acepta del llamante: sale de la definición del ticket.
+  for (const k of ['acceptance_criteria', 'findings', 'read_context']) if (args[k] !== undefined) envelope[k] = args[k];
+  const res = await runOp(root, 'dispatch', { envelope }, { orchestrator: caller });
+  const env = res.queued_offline ? null : res.state.queues[`to-${to}`].envelopes.find((e) => e.envelope_id === envelope.envelope_id);
+  return {
+    ok: true,
+    envelope_id: envelope.envelope_id,
+    ticket_id: args.ticket_id,
+    to,
+    status: env?.status ?? 'pendiente (sin conexión)',
+    hop_count: env?.hop_count ?? null,
+    max_hops: env?.max_hops ?? null,
+    allowed_files: env?.allowed_files ?? null,
+    ...(res.queued_offline ? { queued_offline: true, message: 'Sin conexión: el sobre se guardó en el outbox y se enviará en la próxima sincronización.' } : {}),
+  };
+}
+
+const HANDLERS = {
+  read_board: () => toolReadBoard(),
+  claim_ticket: (a) => toolClaim(a),
+  publish_handoff: (a) => toolPublish(a),
+  dispatch_to_claude: (a) => toolDispatch('claude', a),
+  dispatch_to_gemini: (a) => toolDispatch('gemini', a),
+};
+
+const textResult = (obj, isError = false) => ({
+  content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }],
+  ...(isError ? { isError: true } : {}),
+});
+
+async function callTool(name, args) {
+  try {
+    const tool = TOOLS.find((t) => t.name === name);
+    const errors = validate(tool.inputSchema, args ?? {});
+    if (errors.length) {
+      const hint = errors.some((e) => e.path === '$.allowed_files')
+        ? ' allowed_files no se acepta: el bus lo toma siempre de la definición del ticket.'
+        : '';
+      throw new ToolError('BAD_ARGUMENT', `Argumentos no válidos para ${name}:\n${formatErrors(errors)}${hint}`, { errors });
+    }
+    return textResult(await HANDLERS[name](args ?? {}));
+  } catch (err) {
+    let code = err.code ?? 'INTERNAL';
+    let message = err.message;
+    if (err instanceof PreconditionError || err instanceof ToolError) {
+      // mensaje ya accionable
+    } else if (err instanceof DefinitionsError) {
+      code = 'DEFINITIONS_INVALID';
+    } else if (err instanceof GitError) {
+      if (err.offline) message += ' (sin conexión)';
+    } else {
+      code = 'INTERNAL';
+      message = `Error interno del bus: ${err.message}. Revisa .orchestrator/.local/logs/.`;
+      log.error(`excepción en ${name}`, { stack: err.stack });
+    }
+    log.warn(`${name} rechazado`, { code, message });
+    return textResult({ ok: false, error: code, message, ...(err.details ? { details: err.details } : {}) }, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// JSON-RPC
+
+const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+const validId = (id) => typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+
+/** Procesa un mensaje ya parseado; devuelve la respuesta o null (notificaciones). */
+export async function handleMessage(msg) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0') {
+    return rpcError(validId(msg?.id) ? msg.id : null, -32600, 'Petición JSON-RPC no válida.');
+  }
+  if (msg.method === undefined && ('result' in msg || 'error' in msg)) return null; // respuesta del cliente
+  // MCP: el id de una petición es string o entero, nunca null. Un id null o de
+  // otro tipo no convierte la petición en notificación: se responde -32600.
+  if ('id' in msg && !validId(msg.id)) {
+    return rpcError(null, -32600, 'El "id" de una petición debe ser un texto o un número (MCP no admite null).');
+  }
+  const isRequest = 'id' in msg;
+  if (typeof msg.method !== 'string') {
+    return isRequest ? rpcError(msg.id, -32600, 'Falta "method".') : null;
+  }
+  if (!isRequest) {
+    log.info(`notificación ${msg.method}`);
+    return null;
+  }
+  const ok = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
+  switch (msg.method) {
+    case 'initialize': {
+      const asked = msg.params?.protocolVersion;
+      const protocolVersion = SUPPORTED_PROTOCOLS.includes(asked) ? asked : DEFAULT_PROTOCOL;
+      log.info('initialize', { asked, protocolVersion, client: msg.params?.clientInfo, caller, root });
+      return ok({
+        protocolVersion,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: SERVER_INFO,
+        instructions:
+          'Bus del Dual-Orquestador VEKTOR. Usa read_board para ver el tablero, claim_ticket antes de trabajar, publish_handoff al terminar (ejecuta la compuerta) y dispatch_to_* para enviar trabajo al otro orquestador.',
+      });
+    }
+    case 'ping':
+      return ok({});
+    case 'tools/list':
+      return ok({ tools: TOOLS });
+    case 'tools/call': {
+      const name = msg.params?.name;
+      if (!Object.hasOwn(HANDLERS, name)) return rpcError(msg.id, -32602, `Herramienta desconocida: ${name}`);
+      const args = msg.params?.arguments;
+      if (args !== undefined && (typeof args !== 'object' || args === null || Array.isArray(args))) {
+        return ok(textResult({ ok: false, error: 'BAD_ARGUMENT', message: 'Los argumentos deben ser un objeto.' }, true));
+      }
+      return ok(await callTool(name, args));
+    }
+    default:
+      return rpcError(msg.id, -32601, `Método no encontrado: ${msg.method}`);
+  }
+}
+
+// U+2028/U+2029 son JSON válido sin escapar, pero algunos lectores de líneas
+// (readline de Node, splitlines de Python) los toman como saltos de línea y
+// partirían el mensaje. Se escapan siempre a la salida.
+const LINE_SEPARATORS = new RegExp('[\\u2028\\u2029]', 'g');
+const escapeSeparators = (s) => s.replace(LINE_SEPARATORS, (c) => (c.charCodeAt(0) === 0x2028 ? '\\u2028' : '\\u2029'));
+
+// Escritura real en stdout, reservada al protocolo. serve() desvía al registro
+// cualquier otro process.stdout.write del proceso (una dependencia, la
+// compuerta...), porque una sola línea que no sea JSON rompe al cliente MCP.
+let protocolWrite = (s, cb) => process.stdout.write(s, cb);
+
+function send(obj) {
+  protocolWrite(escapeSeparators(JSON.stringify(obj)) + '\n');
+}
+
+function guardStdout() {
+  const real = process.stdout.write.bind(process.stdout);
+  protocolWrite = (s, cb) => real(s, cb);
+  process.stdout.write = (chunk, encoding, cb) => {
+    const done = typeof encoding === 'function' ? encoding : cb;
+    log.warn('salida ajena al protocolo desviada de stdout', { text: String(chunk).slice(0, 2000) });
+    if (typeof done === 'function') process.nextTick(done);
+    return true;
+  };
+}
+
+async function handleLine(line) {
+  if (!line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    send(rpcError(null, -32700, 'Error de análisis: la línea no es JSON válido.'));
+    return;
+  }
+  if (Array.isArray(msg)) {
+    if (!msg.length) return send(rpcError(null, -32600, 'Lote vacío.'));
+    const out = (await Promise.all(msg.map((m) => handleMessage(m).catch((e) => rpcError(m?.id, -32603, e.message))))).filter(Boolean);
+    if (out.length) send(out);
+    return;
+  }
+  try {
+    const res = await handleMessage(msg);
+    if (res) send(res);
+  } catch (err) {
+    log.error('error procesando mensaje', { stack: err.stack });
+    if (msg?.id !== undefined && msg?.id !== null) send(rpcError(msg.id, -32603, `Error interno: ${err.message}`));
+  }
+}
+
+/**
+ * Parte stdin en mensajes SOLO por '\n' (quitando un '\r' final). No se usa
+ * readline: también corta en '\r' sueltos y en U+2028/U+2029, que pueden ir
+ * sin escapar dentro de un JSON válido, y partiría la petición en dos.
+ */
+export function createLineSplitter(onLine) {
+  const decoder = new StringDecoder('utf8');
+  let buffer = '';
+  const emit = (line) => onLine(line.endsWith('\r') ? line.slice(0, -1) : line);
+  return {
+    push(chunk) {
+      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+      let nl;
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        emit(line);
+      }
+    },
+    end() {
+      buffer += decoder.end();
+      if (buffer) emit(buffer);
+      buffer = '';
+    },
+  };
+}
+
+function serve() {
+  log.info('servidor iniciado', { root, caller, pid: process.pid });
+  guardStdout();
+  let chain = Promise.resolve();
+  const splitter = createLineSplitter((line) => {
+    chain = chain.then(() => handleLine(line)).catch((err) => log.error('fallo en la cadena', { stack: err.stack }));
+  });
+  process.stdin.on('data', (chunk) => splitter.push(chunk));
+  process.stdin.on('end', () => {
+    splitter.end();
+    chain.finally(() => {
+      log.info('stdin cerrado; fin del servidor');
+      // Salir solo cuando stdout haya vaciado lo pendiente (en tuberías
+      // asíncronas, process.exit inmediato podría cortar la última respuesta).
+      protocolWrite('', () => process.exit(0));
+    });
+  });
+}
+
+if (isMainModule(import.meta)) serve();

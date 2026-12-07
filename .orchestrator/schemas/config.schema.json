@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "config.schema.json",
+  "title": "Configuración del bus (.orchestrator/config.json)",
+  "type": "object",
+  "required": ["schema_version"],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "state_branch": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$" },
+    "remote": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" },
+    "max_hops": { "type": "integer", "minimum": 1, "maximum": 20 },
+    "max_gate_attempts": { "type": "integer", "minimum": 1, "maximum": 20 },
+    "lease_hours": { "type": "number", "minimum": 0.01, "maximum": 168 },
+    "cas_max_retries": { "type": "integer", "minimum": 0, "maximum": 50 },
+    "dispatch": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "max_per_machine_per_day": { "type": "integer", "minimum": 0 },
+        "max_parallel": { "type": "integer", "minimum": 1 },
+        "claude_max_turns": { "type": "integer", "minimum": 1 },
+        "claude_timeout_minutes": { "type": "number", "minimum": 1 }
+      }
+    },
+    "gemini_transport": { "type": "string", "enum": ["agy", "api"] },
+    "allow_publish_without_gate": { "type": "boolean" },
+    "bot_identity": {
+      "type": "object",
+      "required": ["name", "email"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "pattern": "^[^\\s@]+@[^\\s@]+$" }
+      }
+    }
+  }
+}
