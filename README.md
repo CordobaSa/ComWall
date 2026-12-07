@@ -17,6 +17,8 @@ Consola web instalable que vive abierta en un monitor secundario, una tablet o u
 - Node 24 (ver `.nvmrc`)
 - Git 2.42 o superior (el repo usa objetos SHA-256)
 
+> **Sobre SHA-256.** La línea de comandos de Git funciona sin problemas. Algunas herramientas gráficas aún no lo soportan: el panel Git de editores basados en VS Code anteriores a la 1.150 (posiblemente también Antigravity), y librerías como JGit o libgit2 estable. Si el panel Git del editor falla, usa la terminal. Detalle en [docs/adr/0001-spikes-fase-0.md](docs/adr/0001-spikes-fase-0.md).
+
 ```
 git clone https://github.com/CordobaSa/ComWall.git
 cd ComWall

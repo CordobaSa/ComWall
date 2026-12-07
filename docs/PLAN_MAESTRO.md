@@ -6,7 +6,7 @@
 
 Este documento diseña dos cosas: (1) la arquitectura de desarrollo Dual-Orquestador Gemini (Antigravity) ↔ Claude Code, portable vía GitHub, y (2) la base y la hoja de ruta de Command Wall V1 a costo $0.
 
-**Cómo se verificó.** Los hechos de plataforma se contrastaron el 2026-12-07 contra: la documentación de Antigravity instalada en esta máquina (`~/.gemini/antigravity/builtin/skills/agy-customizations/`), la documentación oficial de Claude Code y la de Cloudflare, Supabase, Google, Groq y Lemon Squeezy. Lo que no pudo confirmarse está marcado **[validar]** y tiene un spike asignado en la Fase 0.
+**Cómo se verificó.** Los hechos de plataforma se contrastaron el 2026-12-07 contra: la documentación de Antigravity instalada en esta máquina (`~/.gemini/antigravity/builtin/skills/agy-customizations/`), la documentación oficial de Claude Code y la de Cloudflare, Supabase, Google, Groq y Lemon Squeezy. Lo que no pudo confirmarse se marcó **[validar]**. Los puntos que afectaban al orquestador se resolvieron con pruebas reales en `F0-002` ([ADR 0001](adr/0001-spikes-fase-0.md)); los **[validar]** que quedan son del producto y se resuelven en el ticket que los usa.
 
 ---
 
@@ -26,7 +26,7 @@ La especificación se respeta al pie de la letra salvo en estos puntos, donde se
 | E6 | Versionar `board.json` y `queue/**` | Si viven en las ramas de código, cada worktree y cada máquina tiene una copia distinta y los merges chocan. | Mismo repo y mismas rutas, pero en una **rama dedicada `ops/state`**, escrita solo por el bus con *compare-and-swap* sobre `git push`. Sin merges, sin conflictos. |
 | E7 | Hooks bloquean con exit code `2` | Cierto en Claude Code. En Antigravity el bloqueo es `{"decision":"deny"}` por stdout; además sus hooks son síncronos (timeout 30 s). | `guard-vektor-rules.mjs` con adaptador `--agent claude\|gemini`. El hook `Stop` de Antigravity lanza un proceso desacoplado y retorna en <1 s. |
 | E8 | "Continuar con Google" + "Vincular cuenta" | Supabase no guarda ni refresca los tokens del proveedor; pedir permisos sensibles en el login muestra la pantalla de app no verificada antes de que el usuario vea nada. | Dos pasos: identidad con Supabase Auth (sin permisos sensibles) y "Vincular cuenta" con flujo propio para Calendar/Tasks. Permite varias cuentas y mantiene el registro en <90 s. |
-| E9 | Claude → Gemini por `GEMINI_API_KEY` | Correcto. Además, los términos de Antigravity permiten expresamente `agy -p` (CLI en modo headless) y prohíben reutilizar sus credenciales OAuth fuera del runtime oficial. | Transporte por defecto: API oficial con una clave **exclusiva de desarrollo** (proyecto de AI Studio distinto al del producto, para no gastar su cuota). Transporte opcional: `agy -p` **[validar]**. |
+| E9 | Claude → Gemini por `GEMINI_API_KEY` | Correcto. Además, los términos de Antigravity permiten expresamente `agy -p` (CLI en modo headless) y prohíben reutilizar sus credenciales OAuth fuera del runtime oficial. | Transporte por defecto: **`agy -p --agent <agente Gemini>`**, validado en headless en `F0-002`, con permisos acotados por sesión vía `--settings`. Respaldo: API oficial con una clave **exclusiva de desarrollo** (`ORCH_GEMINI_API_KEY`, de un proyecto de AI Studio distinto al del producto). |
 | E10 | Guardrail de jerga y de `NEXT_PUBLIC_*KEY` | La política de privacidad debe citar "Google API Services User Data Policy" (contiene "API"), y las claves públicas de Supabase y VAPID llevan `KEY` en el nombre. | Lista blanca explícita y auditada en `guard.config.json`: nombres propios legales exactos y tres variables públicas por diseño. Todo lo demás se bloquea. |
 
 **Otros riesgos del presupuesto $0** (sin enmienda, pero condicionan el diseño):
@@ -73,7 +73,7 @@ ComWall/
 │  │  ├─ cloudflare-workers-cron/SKILL.md
 │  │  └─ security-audit/SKILL.md      (6.º skill, añadido con E5: método de auditoría de la sección 4.1)
 │  ├─ hooks.json                    SessionStart · PreToolUse · Stop
-│  └─ mcp_config.json               agent-bus a nivel de workspace [validar; alternativa: bloque global]
+│  └─ mcp_config.json               agent-bus a nivel de workspace (validado; agy debe lanzarse desde la raíz)
 │
 ├─ .claude/
 │  ├─ settings.json                 [V] hooks, permisos, worktree.baseRef
@@ -140,7 +140,7 @@ ComWall/
 | `arch/WK1-ARC-001` | Contratos, QA y auditorías | Orquestador Gemini, en el checkout principal | Solo toca su dominio (contratos, docs) |
 | `ops/state` | `board.json`, `queue/**`, `handoffs/**` | Únicamente los scripts del bus | Nunca se hace checkout ni merge; no dispara CI |
 
-`develop` como rama por defecto hace que los worktrees de Claude Code (`worktree.baseRef: "fresh"`) nazcan de `origin/develop` sin configuración adicional.
+`develop` es la rama por defecto en GitHub, pero eso **no basta** para que los worktrees de Claude Code (`worktree.baseRef: "fresh"`) nazcan de `develop`: hace falta que el `refs/remotes/origin/HEAD` local apunte a `develop`. Sin él, parten de `origin/main` (observado en `F0-002`). `git clone` lo deja bien; `setup:machine` lo fuerza con `git remote set-head origin develop`. El hook `WorktreeCreate` elige la base explícitamente, así que esto queda como segunda línea.
 
 ### 2.2 Estado del tablero sin conflictos (rama `ops/state`)
 
@@ -182,7 +182,8 @@ npm run ticket:resume WK1-HUD-001
 
 ### 2.4 Worktrees
 
-- El hook `WorktreeCreate` (`worktree-create.mjs`) decide la rama: si el nombre del worktree es un ID de ticket, usa `origin/feat/<ticket>` si existe (reanudación) o crea `feat/<ticket>` desde `origin/develop`. Con otro nombre crea `wt/<nombre>` desde `origin/develop`, y `publish_handoff` la renombra a `feat/<ticket>`. **[validar campos de stdin del hook]**
+- El hook `WorktreeCreate` (`worktree-create.mjs`) decide la rama: si el nombre del worktree es un ID de ticket, usa `origin/feat/<ticket>` si existe (reanudación) o crea `feat/<ticket>` desde `origin/develop`. Con otro nombre (los subagentes llegan como `agent-<id>`) crea `wt/<nombre>` desde `origin/develop`, y `publish_handoff` la renombra a `feat/<ticket>`. El stdin del hook solo trae `name` y `cwd`; el hook escribe en stdout únicamente la ruta absoluta del worktree.
+- Dentro de un subagente con `isolation: worktree`, `CLAUDE_PROJECT_DIR` apunta al checkout principal, no al worktree. Por eso los hooks deducen rama y ticket del `cwd` del stdin, nunca de esa variable.
 - Los worktrees no tienen `node_modules`. Por eso los scripts de `.orchestrator/` no usan dependencias, y `quality-gate.mjs` ejecuta `npm ci --prefer-offline` en el worktree solo si falta `node_modules` o cambió el hash del lockfile.
 - Claude Code no limpia los worktrees creados por hook: `npm run worktrees:prune` elimina los de tickets fusionados y sin cambios pendientes.
 - El checkout principal queda para Gemini y para ti; los subagentes de Claude trabajan siempre en worktrees. Así nunca compiten por el mismo árbol de trabajo.
@@ -197,8 +198,8 @@ npm run ticket:resume WK1-HUD-001
 
 ### 2.6 `npm run setup:machine` (idempotente, interactivo; `--ci` sin preguntas)
 
-1. Verifica Node contra `.nvmrc`, Git ≥ 2.42 (el repo usa objetos SHA-256), y la presencia de `claude`, `wrangler` (dependencia local, vía `npx`), `agy` y `gh` (opcionales). Para cada ausente imprime la instrucción de instalación; solo Node y Git son bloqueantes.
-2. `git config core.hooksPath .githooks` y `git config core.autocrlf false` en el repo.
+1. Verifica Node contra `.nvmrc`, Git ≥ 2.42 (el repo usa objetos SHA-256), y la presencia de `claude`, `wrangler` (dependencia local, vía `npx`), `agy` y `gh` (opcionales). `agy` se busca también en `~/.gemini/bin/`, donde lo instala Antigravity sin añadirlo al PATH. Para cada ausente imprime la instrucción de instalación; solo Node y Git son bloqueantes.
+2. `git config core.hooksPath .githooks`, `git config core.autocrlf false` y `git remote set-head origin develop` en el repo.
 3. Genera `.orchestrator/.local/machine.json` (`machine_id` aleatorio + etiqueta del equipo).
 4. `git fetch origin ops/state` y materializa el tablero.
 5. Ejecuta `sync-skills.mjs`.
@@ -225,7 +226,11 @@ Dos proyectos de Supabase (los dos que permite la capa gratuita): `commandwall-p
 
 `.nvmrc` fija Node 24 LTS; `.editorconfig` fija UTF-8, LF y 2 espacios; `.devcontainer/devcontainer.json` reproduce el entorno en Codespaces y ejecuta `npm ci && npm run setup:machine -- --ci`. Los hooks de Git son shims `sh` de una línea que delegan en Node, de modo que corren igual en Git para Windows, macOS y Linux.
 
-**Formato de objetos SHA-256.** GitHub creó `CordobaSa/ComWall` con `object-format=sha256` (comprobado en la negociación del primer push, 2026-12-07). Consecuencias: el repo local se inicializa con `git init --object-format=sha256`; los clones lo heredan solos; los scripts del bus no asumen longitud de hash (los identificadores miden 64 caracteres, no 40); y la compatibilidad de las herramientas que leen el repo queda por validar en `F0-002`.
+**Formato de objetos SHA-256.** `CordobaSa/ComWall` es un repo SHA-256 (`GET /repos/CordobaSa/ComWall/hash-algorithm`). El valor por defecto de GitHub es SHA-1, así que se eligió al crearlo. La función está en *public preview* desde el 2026-12-03 y el formato no se puede cambiar. Consecuencias:
+- Los clones heredan el formato solos.
+- Los scripts no asumen longitud de hash (64 caracteres, no 40) y comprueban el formato con `git rev-parse --show-object-format`.
+- El CI usa `actions/checkout` ≥ v6.0.3 (fijado en v7.0.1); las versiones anteriores fallan.
+- La compatibilidad de cada herramienta está en el [ADR 0001](adr/0001-spikes-fase-0.md). El panel Git de editores basados en VS Code anteriores a 1.150, incluido posiblemente Antigravity, puede no funcionar: se usa la línea de comandos.
 
 ---
 
@@ -306,7 +311,7 @@ sequenceDiagram
     participant R as dispatch-runner
     participant C as Claude (claude -p)
     participant Q as quality-gate
-    participant A as API de Gemini
+    participant A as Gemini headless (agy -p)
 
     G->>B: dispatch_to_claude (sobre validado)
     G->>R: hook Stop lanza proceso desacoplado (<1 s)
@@ -317,7 +322,7 @@ sequenceDiagram
     B->>Q: guard + tsc + lint + tests + diff contra allowed_files
     Q-->>C: falla: errores devueltos, el agente corrige (máx. 3)
     Q-->>B: pasa: push de la rama y sobre a to-gemini
-    B->>A: revisión con ORCH_GEMINI_API_KEY (salida estructurada)
+    B->>A: revisión por vektor-architect (salida estructurada)
     A-->>B: approve / request_changes / needs_browser_qa
     B->>C: request_changes: nuevo sobre con hop_count + 1
     B->>G: approve o QA visual: visible al abrir sesión (hook SessionStart)
@@ -326,17 +331,32 @@ sequenceDiagram
 **Gemini → Claude, paso a paso**
 
 1. `vektor-architect` llama a `dispatch_to_claude`. El bus valida esquema, circuito y solapes, y escribe el sobre.
-2. Al terminar el turno, el hook `Stop` de Antigravity ejecuta `dispatch-handoff.mjs --from gemini --detach`. Solo actúa si `terminationReason` es `NO_TOOL_CALL` y `fullyIdle` es verdadero; toma un candado local, lanza `dispatch-runner.mjs` desacoplado y devuelve `{}`.
-3. El runner marca el sobre como `dispatched` con su `machine_id` (dos máquinas no pueden despachar el mismo sobre) y ejecuta, con el prompt por stdin:
-   `claude -p --agent <assigned_subagent> --worktree <ticket_id> --permission-mode acceptEdits --max-turns 80 --output-format json`
-   Los permisos concretos salen de `.claude/settings.json`, compartidos con las sesiones interactivas. No se usa `--bare`, porque desactivaría hooks y `CLAUDE.md`.
-4. El resultado JSON (`is_error`, `total_cost_usd`, `session_id`) se guarda en `.orchestrator/.local/logs/`.
+2. Al terminar el turno, el hook `Stop` de Antigravity ejecuta `dispatch-handoff.mjs --from gemini --detach`. Solo actúa si se cumplen tres condiciones:
+   - `conversationId === rootConversationId` (el `Stop` también se dispara al terminar cada subagente);
+   - `terminationReason === "NO_TOOL_CALL"`;
+   - `fullyIdle === true`.
+
+   Si se cumplen, toma un candado local, lanza `dispatch-runner.mjs` con `spawn(process.execPath, …, {detached: true, stdio: "ignore", windowsHide: true}).unref()` y devuelve `{}`. Es el patrón observado en `F0-002`: el hook retorna en <50 ms y el hijo sobrevive a agy. Como `Stop` no se dispara si el turno acaba por un *soft-deny* de permisos, la sesión siguiente también revisa la cola al arrancar.
+3. El runner marca el sobre como `dispatched` con su `machine_id` (dos máquinas no pueden despachar el mismo sobre) y ejecuta desde la raíz del repo, sin shell y con el prompt por stdin:
+   `claude -p --agent <assigned_subagent> --worktree <ticket_id> --permission-mode acceptEdits --allowedTools TaskCreate,TaskUpdate,mcp__agent-bus__* --max-turns 80 --output-format json`
+   - **Binario:** se resuelve con `resolveClaude()` (`CLAUDE_BIN`, PATH o el ejecutable nativo junto al shim de npm). Con `shell:false`, Windows no ejecuta los `.cmd` ni los `.ps1`.
+   - **Entorno:** se filtran las variables `CLAUDE*` heredadas.
+   - **Herramientas de tareas:** se habilitan expresamente, porque con los modelos actuales no existen por defecto en `-p` y sin ellas `TaskCompleted` nunca se dispara.
+   - **Permisos:** salen de `.claude/settings.json`, compartidos con las sesiones interactivas.
+   - **Sin `--bare`:** desactivaría hooks y `CLAUDE.md`.
+4. El resultado JSON (`is_error`, `subtype`, `total_cost_usd`, `session_id`) se guarda en `.orchestrator/.local/logs/`.
 
 **Claude → Gemini, paso a paso**
 
 1. El subagente llama a `publish_handoff`. La compuerta corre **dentro del bus**, así que no existe handoff sin compuerta, dispare o no el hook.
-2. Hooks de Claude como red de seguridad: `TaskCompleted` → `quality-gate.mjs --notify-gemini` (según la especificación), y además `SubagentStop` y `Stop`, porque no está confirmado que `TaskCompleted` se dispare en ejecuciones `claude -p` **[validar]**. Si la sesión termina con un ticket `in_progress` sin handoff, el hook sale con código `2` y pide publicar o liberar el ticket; respeta `stop_hook_active` para no entrar en bucle.
-3. `dispatch-handoff.mjs --from claude` arma el paquete de revisión (ticket, contrato, diff acotado a ~60 KB, informe de la compuerta) y llama a la API de Gemini con esquema de respuesta JSON.
+2. Hooks de Claude como red de seguridad: `TaskCompleted` → `quality-gate.mjs --notify-gemini` (según la especificación), y además `SubagentStop` y `Stop`. `TaskCompleted` solo se dispara si el modelo usa las herramientas de tareas, así que no basta como única red.
+   - Si la sesión termina con un ticket `in_progress` sin handoff, el hook bloquea el cierre y pide publicar o liberar el ticket.
+   - El bloqueo se hace con JSON `{"decision":"block","reason":…}` y exit 0, no con exit 2: Claude Code trata como no bloqueante un exit 2 cuyo stderr diga "No such file".
+   - Respeta `stop_hook_active` para no entrar en bucle.
+3. `dispatch-handoff.mjs --from claude` arma el paquete de revisión: ticket, contrato, diff acotado a ~60 KB e informe de la compuerta. Lo envía a `agy -p --agent vektor-architect` desde la raíz del repo, con `--input-format stream-json` (prompt por stdin) y `--output-format json`.
+   - La salida es válida solo con exit 0, `status: "SUCCESS"`, sin `denied_actions` y con `response` no vacío.
+   - El veredicto se valida contra un esquema JSON.
+   - Si `agy` no está disponible, usa la API de Gemini con `ORCH_GEMINI_API_KEY`.
 4. Según el veredicto:
    - `approve` → ticket a `awaiting_browser_qa` si lo requiere, o a `approved` con PR abierto hacia `develop`.
    - `request_changes` → sobre nuevo hacia Claude con `findings` y `hop_count + 1`; el runner lo despacha solo.
@@ -363,9 +383,9 @@ Las pruebas con el navegador integrado de Antigravity son siempre interactivas y
 }
 ```
 
-El matcher incluye `PowerShell` porque en Windows sin Git Bash un matcher `Bash` no se dispara. El mismo archivo define `permissions.allow` (lectura, edición, `npm run *`, `npx vitest *`, `git add/commit/status/diff`, herramientas `mcp__agent-bus__*`) y `permissions.deny` (lectura de `.env*` y `.dev.vars`, `git push --force`, `git reset --hard`).
+La forma `exec` con `${CLAUDE_PROJECT_DIR}` en `args` está validada en Windows (`F0-002`). El matcher incluye `PowerShell` porque en Windows el modelo dispone de `Bash` y de `PowerShell`. El mismo archivo define `permissions.allow` (lectura, edición, `npm run *`, `npx vitest *`, `git add/commit/status/diff`, herramientas `mcp__agent-bus__*`) y `permissions.deny` (lectura de `.env*` y `.dev.vars`, `git push --force`, `git reset --hard`).
 
-**`.agents/hooks.json`** (los comandos corren con `cmd /c` o `sh -c` desde `.agents/`, por eso las rutas son relativas a esa carpeta):
+**`.agents/hooks.json`** (los comandos corren con `cmd /c` o `sh -c` desde `.agents/`, por eso las rutas son relativas a esa carpeta). En Antigravity, **cualquier fallo de un hook deja pasar la acción** (exit ≠ 0, salida que no es JSON, timeout), así que el guard nunca falla con error: ante un problema interno responde `deny`. Además termina en menos de 2 s, porque en Windows un hook que vence el timeout no se mata.
 
 ```json
 {
@@ -373,7 +393,7 @@ El matcher incluye `PowerShell` porque en Windows sin Git Bash un matcher `Bash`
     "SessionStart": [{ "type": "command", "command": "node ../.orchestrator/scripts/session-sync.mjs --agent gemini", "timeout": 20 }]
   },
   "vektor-guard": {
-    "PreToolUse": [{ "matcher": "write_file|edit_file|run_command",
+    "PreToolUse": [{ "matcher": "write_file|edit_file|run_command|call_mcp_tool|.*replace.*|sed_file",
                      "hooks": [{ "type": "command", "command": "node ../.orchestrator/scripts/guard-vektor-rules.mjs --agent gemini", "timeout": 10 }] }]
   },
   "vektor-dispatch": {
@@ -384,7 +404,13 @@ El matcher incluye `PowerShell` porque en Windows sin Git Bash un matcher `Bash`
 
 ### 3.6 Guardrail (`guard-vektor-rules.mjs`)
 
-Un solo motor de reglas con tres modos: `--agent claude` (lee `tool_input`, bloquea con exit `2` y el motivo por stderr), `--agent gemini` (lee `toolCall.args`, bloquea con `{"decision":"deny","reason":…}` y exit `0`) y `--audit` (recorre el repo completo; lo usan `pre-commit` y CI).
+Un solo motor de reglas con tres modos:
+
+- **`--agent claude`:** lee `tool_input` (`file_path`, `content`, `new_string`, `command`); bloquea con exit `2` y el motivo por stderr.
+- **`--agent gemini`:** lee `toolCall.args` (`Path`, `Content`, `Replacement`, `CommandLine`, `ServerName`/`ToolName`); bloquea con `{"decision":"deny","reason":…}` y exit `0`; ante un error interno también responde `deny`.
+- **`--audit`:** recorre el repo completo; lo usan `pre-commit` y CI.
+
+En los dos primeros modos las rutas llegan absolutas y con `\`: se normalizan a rutas relativas al repo con `/` antes de evaluar.
 
 | Regla | Bloquea | Notas |
 |---|---|---|
@@ -393,10 +419,11 @@ Un solo motor de reglas con tres modos: `--agent claude` (lee `tool_input`, bloq
 | R3 Secretos | `NEXT_PUBLIC_*(SECRET\|KEY\|TOKEN)`, patrones de claves reales (`AIza…`, `sk-…`, `gsk_…`, claves privadas PEM) | Lista blanca: `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`. |
 | R4 Destructivos | `DROP TABLE`, `TRUNCATE`, `rm -rf`, `Remove-Item -Recurse -Force`, `git push --force`, `git reset --hard`, `supabase db reset --linked` | La limpieza de artefactos se hace con `npm run clean`. |
 | R5 Dominio | Escrituras fuera de los `allowed_files` del ticket o del dominio del orquestador | Deduce el ticket de la rama. |
-| R6 Estado | Edición directa de `board.json`, `queue/**`, `handoffs/**`, `.claude/skills/**` | Mensaje con la herramienta correcta. |
+| R6 Estado y configuración | Edición por agentes de `board.json`, `queue/**`, `handoffs/**`, `.claude/skills/**`, y de la configuración que ejecuta código sin preguntar: `.mcp.json`, `.agents/mcp_config.json`, `.agents/hooks.json`, `.claude/settings.json` | Mensaje con la herramienta correcta. Los archivos de configuración solo los cambia una persona, porque `claude -p` y `agy -p` arrancan esos servidores y hooks sin aprobación. |
 | R7 HITL | Importar los adaptadores de escritura de Google fuera de `src/server/hitl/` | Refuerza la regla ESLint equivalente. |
+| R8 Solo lectura | Si `agent_type` es `db-qa-gatekeeper`: cualquier comando de shell fuera de una lista cerrada (pruebas, `tsc`, lint, consultas de `supabase`), y toda redirección o comando que escriba | Quitar `Write` y `Edit` no basta: con `Bash` el agente puede escribir (observado en `F0-002`). |
 
-**Defensa en profundidad.** Los nombres exactos de los argumentos de las herramientas de escritura de Antigravity no están documentados **[validar]**, así que en ese modo el guard inspecciona todos los valores de texto del `toolCall`. La garantía determinista no depende del hook: `pre-commit` audita el contenido realmente preparado para commit y CI audita el repo completo. Un hook que falle deja pasar una edición; no deja pasar un commit ni un merge.
+**Defensa en profundidad.** Además de los argumentos conocidos, en modo gemini el guard inspecciona todos los valores de texto del `toolCall`, porque Antigravity conserva herramientas heredadas (`multi_replace_file_content`, `sed_file`) con otros nombres de argumento. La garantía determinista no depende del hook: `pre-commit` audita el contenido realmente preparado para commit y CI audita el repo completo. Un hook que falle deja pasar una edición; no deja pasar un commit ni un merge.
 
 ### 3.7 Circuit breaker y manejo de fallos
 
@@ -494,16 +521,16 @@ La ejecuta Claude en una sesión directa (aún no existe bus). Cada ticket termi
 | ID | Entregable | Criterios de aceptación |
 |---|---|---|
 | **F0-001** Higiene del repo | `git init`, ramas `main`/`develop`/`ops/state`, `.gitignore`, `.gitattributes`, `.editorconfig`, `.nvmrc`, `package.json`, `.devcontainer/`, `.githooks/`, `README.md` | Clon limpio en Windows y en Linux (Codespaces) sin diferencias de fin de línea; `git status` limpio tras `npm install`. |
-| **F0-002** Spikes de validación | `docs/adr/0001-spikes-fase-0.md` | Resuelve cada **[validar]**: MCP de workspace en Antigravity con ruta relativa; nombres de argumentos de `write_file`/`edit_file`; `agy -p` sin terminal; campos de stdin de `WorktreeCreate`; `${CLAUDE_PROJECT_DIR}` en `args` en Windows; `TaskCompleted` en `claude -p`; compatibilidad del repo SHA-256 con `actions/checkout`, gitleaks, Codespaces, worktrees de Claude Code y Antigravity. Cada uno con resultado y decisión. |
+| **F0-002** Spikes de validación ✅ | `docs/adr/0001-spikes-fase-0.md` | Resuelve cada **[validar]**: MCP de workspace en Antigravity con ruta relativa; nombres de argumentos de `write_file`/`edit_file`; `agy -p` sin terminal; campos de stdin de `WorktreeCreate`; `${CLAUDE_PROJECT_DIR}` en `args` en Windows; `TaskCompleted` en `claude -p`; compatibilidad del repo SHA-256 con `actions/checkout`, gitleaks, Codespaces, worktrees de Claude Code y Antigravity. Cada uno con resultado y decisión. |
 | **F0-003** Constitución | `PROJECT_CONSTITUTION.md`, `CLAUDE.md`, `AGENTS.md` | Constitución ≤ 12 KB; contiene paleta, vocabulario, stack, regla HITL, scopes permitidos, dominios y flujo de tickets; ambos orquestadores la cargan (comprobado preguntando una regla a cada uno). |
 | **F0-004** Guardrail | `guard-vektor-rules.mjs`, `guard.config.json`, pruebas | Reglas R1–R7 con casos positivos y negativos; exit `2` en modo Claude; JSON `deny` en modo Gemini; `--audit` devuelve código ≠ 0 con la lista de violaciones; "cronológico" y los nombres de la lista blanca no disparan. |
 | **F0-005** Skills | 6 `SKILL.md` en `.agents/skills/` (los 5 originales + `security-audit`), `sync-skills.mjs`, espejo `.claude/skills/` | Frontmatter `name` = carpeta y `description` presentes; `--check` falla al alterar un byte del espejo; sin symlinks; idéntico resultado en Windows y Linux. |
 | **F0-006** Núcleo del bus | `lib/git-state.mjs`, `schemas/*`, `bus.mjs`, `agent-bus-mcp.mjs`, pruebas | Las 5 herramientas responden por MCP en Claude Code y en Antigravity; dos procesos que reclaman el mismo ticket a la vez: exactamente uno gana; sobre inválido rechazado con motivo; cero escrituras en el árbol de trabajo. |
 | **F0-007** Despacho y circuito | `dispatch-handoff.mjs`, `dispatch-runner.mjs`, `gemini-review.mjs`, plantillas | Con `claude` y la API simulados: ida y vuelta completa; al tercer salto el circuito se abre y el bus rechaza el cuarto; el hook `Stop` retorna en <1 s; un sobre no se despacha dos veces. |
 | **F0-008** Compuerta y sesión | `quality-gate.mjs`, `worktree-create.mjs`, `session-sync.mjs`, `session-end.mjs` | La compuerta falla si el diff toca un archivo fuera de `allowed_files`; instala dependencias en un worktree nuevo; `session-sync` imprime el resumen en el formato que espera cada orquestador. |
-| **F0-009** Agentes y hooks | 3 agentes Gemini, 3 agentes Claude, `.claude/settings.json`, `.agents/hooks.json`, `.mcp.json`, `.agents/mcp_config.json`, `validate-orchestrator.mjs` | Los 6 agentes aparecen en su herramienta; `db-qa-gatekeeper` no puede escribir; un intento real de escribir `gmail.readonly` es bloqueado en ambos orquestadores. |
+| **F0-009** Agentes y hooks | 3 agentes Gemini, 3 agentes Claude, `.claude/settings.json`, `.agents/hooks.json`, `.mcp.json`, `.agents/mcp_config.json`, `validate-orchestrator.mjs` | Los 6 agentes aparecen en su herramienta (los Gemini con `mainAgent: true`, comprobado con `agy -p x --agent __none__`); `db-qa-gatekeeper` no puede escribir ni con `Write` ni por shell (`echo x > archivo`); un intento real de escribir `gmail.readonly` es bloqueado en ambos orquestadores; un error interno del guard en modo gemini produce `deny`. |
 | **F0-010** Bootstrap | `setup-machine.mjs`, `doctor.mjs`, scripts `session:*`, `ticket:resume`, `worktrees:prune` | Segunda ejecución de `setup:machine` no cambia nada; no sobrescribe `.env.local`; conserva otros servidores en el `mcp_config.json` global; `doctor` detecta cada herramienta ausente. |
-| **F0-011** GitHub Actions | `ci-quality-gate.yml`, `deploy-preview.yml`, `deploy-production.yml`, plantilla de PR, dependabot | CI en push y PR: guard `--audit`, `sync-skills --check`, `validate-orchestrator`, `validate-data-map`, pruebas del orquestador, `tsc --noEmit`, ESLint, Vitest, build, gitleaks y `npm audit`; acciones fijadas por SHA; sin `pull_request_target`; ignora `ops/state`; los pasos de la app usan `--if-present` hasta WK1. |
+| **F0-011** GitHub Actions | `ci-quality-gate.yml`, `deploy-preview.yml`, `deploy-production.yml`, plantilla de PR, dependabot | CI en push y PR: guard `--audit`, `sync-skills --check`, `validate-orchestrator`, `validate-data-map`, pruebas del orquestador, `tsc --noEmit`, ESLint, Vitest, build, gitleaks y `npm audit`; acciones fijadas por SHA, con `actions/checkout` en v7.0.1 (las versiones anteriores a v6.0.3 fallan con SHA-256); gitleaks como binario oficial 8.30.1 verificado por checksum sobre todo el historial (no la acción `gitleaks-action`); sin `pull_request_target`; el ruleset de `main` pasa a exigir este check; ignora `ops/state`; los pasos de la app usan `--if-present` hasta WK1. |
 | **F0-012** Prueba de humo | Ticket ficticio `F0-SMOKE-001` | Ciclo real Gemini → Claude → Gemini con un cambio trivial; ciclo forzado a fallar que abre el circuito; ticket iniciado aquí y reanudado en Codespaces con `ticket:resume`. |
 
 **Salida de la Fase 0:** CI verde en `develop`, prueba de humo superada, ADR de spikes cerrado y tablero cargado con los tickets de la Semana 1.
@@ -601,7 +628,8 @@ La ejecuta Claude en una sesión directa (aún no existe bus). Cada ticket termi
 
 - [x] Repo público en GitHub: `https://github.com/CordobaSa/ComWall`.
 - [ ] `claude` CLI instalado y en el PATH de esta máquina (hoy solo está la extensión de VS Code); sin él, el despacho automático Gemini → Claude no funciona aquí.
-- [ ] Clave de Google AI Studio de un proyecto **solo para orquestación** (`ORCH_GEMINI_API_KEY`).
+- [x] `claude` (2.1.337) en el PATH, `agy` (1.5.25) en `~/.gemini/bin/` y `gh` (2.106.1) autenticado, en esta máquina.
+- [ ] Opcional: clave de Google AI Studio de un proyecto **solo para orquestación** (`ORCH_GEMINI_API_KEY`). Ya no es imprescindible: el transporte por defecto hacia Gemini es `agy -p`; la clave solo sirve de respaldo.
 - [ ] Cuentas gratuitas: Cloudflare, Supabase (2 proyectos), Groq. Se necesitan a partir de `WK1-FND-001`, no para la Fase 0.
 - [ ] Proyecto en Google Cloud con pantalla de consentimiento en estado "En producción" (no "Testing", cuyos accesos caducan a los 7 días). Se necesita en la Semana 2.
 
@@ -611,4 +639,4 @@ La ejecuta Claude en una sesión directa (aún no existe bus). Cada ticket termi
 |---|---|
 | `F0-001` Higiene del repo | Hecho: commit inicial, ramas `main` y `develop`, remoto `origin`, archivos de higiene y esqueleto de carpetas. Ruleset `main-protegida` activo en GitHub (sin borrado, sin force-push, PR obligatorio), definido en `.github/rulesets/main-protegida.json`; la comprobación de CI obligatoria se le añade en `F0-011`. La rama `ops/state` la crea el bus en `F0-006`; los hooks de Git llegan con `F0-004` y `F0-010`. |
 | `F0-003` Constitución | Hecho: `PROJECT_CONSTITUTION.md`, `CLAUDE.md`, `AGENTS.md`. Falta comprobar que ambos orquestadores la cargan. |
-| `F0-002` Spikes | Siguiente. Sus resultados fijan los detalles de `F0-006` a `F0-009`. |
+| `F0-002` Spikes | Hecho: [ADR 0001](adr/0001-spikes-fase-0.md). 20 comprobaciones con verificación independiente; decisiones incorporadas en las secciones 2, 3 y 5. `origin/HEAD → develop` fijado en esta máquina; la ejecución de prueba del CI se borró de Actions. |
