@@ -10,6 +10,8 @@
     "prepare": "node .orchestrator/scripts/sync-skills.mjs",
     "skills:sync": "node .orchestrator/scripts/sync-skills.mjs",
     "skills:check": "node .orchestrator/scripts/sync-skills.mjs --check",
-    "test:orchestrator": "node --test \".orchestrator/scripts/__tests__/**/*.test.mjs\""
+    "test:orchestrator": "node --test \".orchestrator/scripts/__tests__/**/*.test.mjs\"",
+    "guard:audit": "node .orchestrator/scripts/guard-vektor-rules.mjs --audit",
+    "guard:staged": "node .orchestrator/scripts/guard-vektor-rules.mjs --audit --staged"
   }
 }

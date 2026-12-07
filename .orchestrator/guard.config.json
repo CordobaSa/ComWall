@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "budget_ms": {
+    "gemini": 1500,
+    "claude": 4000
+  },
+  "max_input_bytes": 2097152,
+  "inline_max_bytes": 32768,
+  "guard_files": [
+    ".orchestrator/guard.config.json",
+    ".orchestrator/scripts/guard-vektor-rules.mjs",
+    ".orchestrator/scripts/lib/guard/**",
+    ".orchestrator/scripts/__tests__/guard*.test.mjs",
+    ".orchestrator/scripts/__tests__/fixtures/guard/**"
+  ],
+  "rules": {
+    "R1": {
+      "paths": ["src/messages/**"],
+      "code_extensions": [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json", ".jsonc"],
+      "terms": ["API Key", "API", "Token", "Webhook", "Web hook", "JSON", "Prompt", "MCP", "LLM", "OAuth", "Cron", "Endpoint", "End point"],
+      "allow_phrases": [
+        "Google API Services User Data Policy",
+        "Política de Datos de Usuario de los Servicios de API de Google"
+      ]
+    },
+    "R2": {
+      "patterns": [
+        { "regex": "googleapis\\.com/auth/gmail", "flags": "i", "label": "permiso de Gmail" },
+        { "regex": "mail\\.google\\.com", "flags": "i", "label": "acceso a Gmail" },
+        { "regex": "(?<![A-Za-z0-9])auth/gmail", "flags": "i", "label": "permiso de Gmail" },
+        { "regex": "(?<![A-Za-z0-9_.-])gmail\\.(?:readonly|send|compose|insert|labels|modify|metadata|settings\\.basic|settings\\.sharing|addons\\.[a-z.]+)(?![A-Za-z0-9_])", "flags": "i", "label": "permiso de Gmail (sufijo del scope)" }
+      ],
+      "exempt_paths": [
+        "docs/**",
+        "PROJECT_CONSTITUTION.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "README.md",
+        ".agents/skills/**",
+        ".claude/skills/**",
+        "@guard_files"
+      ]
+    },
+    "R3": {
+      "public_prefix": "NEXT_PUBLIC_",
+      "public_secret_words": ["SECRET", "KEY", "TOKEN", "PASSWORD", "PASSWD", "PRIVATE", "SERVICE_ROLE", "CREDENTIAL"],
+      "public_name_allowlist": [
+        "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+        "NEXT_PUBLIC_VAPID_PUBLIC_KEY",
+        "NEXT_PUBLIC_TURNSTILE_SITE_KEY"
+      ],
+      "names_exempt_paths": [
+        ".orchestrator/scripts/__tests__/guard*.test.mjs",
+        ".orchestrator/scripts/__tests__/fixtures/guard/**"
+      ],
+      "secret_patterns": [
+        { "id": "google", "label": "clave de Google", "regex": "AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])" },
+        { "id": "anthropic", "label": "clave de Anthropic", "regex": "(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}" },
+        { "id": "openai", "label": "clave tipo sk- (OpenAI u otro proveedor)", "regex": "(?<![A-Za-z0-9_-])sk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}", "require_mixed": true },
+        { "id": "groq", "label": "clave de Groq", "regex": "(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{20,}" },
+        { "id": "github", "label": "token de GitHub", "regex": "(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})" },
+        { "id": "aws", "label": "clave de acceso de AWS", "regex": "(?<![A-Z0-9])AKIA[A-Z0-9]{16}(?![A-Z0-9])" },
+        { "id": "supabase", "label": "clave secreta de Supabase", "regex": "(?<![A-Za-z0-9_])sb_secret_[A-Za-z0-9_-]{16,}" },
+        { "id": "slack", "label": "token de Slack", "regex": "(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}" },
+        { "id": "telegram", "label": "token de bot de Telegram", "regex": "(?<![0-9])[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])" },
+        { "id": "pem", "label": "clave privada PEM", "regex": "-----BEGIN[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----" },
+        { "id": "jwt-service-role", "label": "JWT con service_role", "regex": "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\\.eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]*", "jwt_claim": "service_role" }
+      ],
+      "allow_values": ["AKIAIOSFODNN7EXAMPLE"],
+      "patterns_exempt_paths": [
+        ".orchestrator/scripts/__tests__/guard*.test.mjs",
+        ".orchestrator/scripts/__tests__/fixtures/guard/**"
+      ],
+      "env_file_names": [".env", ".env.*", ".dev.vars*"],
+      "env_file_allowed": [".env.example"],
+      "env_example": ".env.example",
+      "env_example_allowed_prefixes": ["FEATURE_"],
+      "env_example_allowed_names": []
+    },
+    "R4": {
+      "audit_sql_extensions": [".sql"],
+      "audit_command_paths": ["package.json", ".githooks/**", ".github/workflows/**"],
+      "audit_skip_paths": ["docs/**", "**/*.md"]
+    },
+    "R5": {
+      "tickets_dir": ".orchestrator/contracts/tickets",
+      "gemini_domain": [".orchestrator/contracts/**", "src/contracts/**", "docs/**"]
+    },
+    "R6": {
+      "always": [
+        { "pattern": ".orchestrator/board.json", "fix": "El tablero solo lo escribe el bus: usa las herramientas mcp__agent-bus__* (read_board, claim_ticket, publish_handoff) o npm run bus." },
+        { "pattern": ".orchestrator/queue/**", "fix": "Las colas solo las escribe el bus: usa dispatch_to_claude o dispatch_to_gemini (o npm run bus)." },
+        { "pattern": ".orchestrator/handoffs/**", "fix": "Los handoffs solo los escribe el bus: usa publish_handoff (o npm run bus)." },
+        { "pattern": ".claude/skills/**", "fix": "Edita la fuente en .agents/skills/ y ejecuta npm run skills:sync." }
+      ],
+      "agent_only": [
+        { "pattern": ".mcp.json", "fix": "Esta configuración arranca servidores sin preguntar: solo la cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".agents/mcp_config.json", "fix": "Esta configuración arranca servidores sin preguntar: solo la cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".agents/hooks.json", "fix": "Los hooks se ejecutan sin preguntar: solo los cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".claude/settings.json", "fix": "Los hooks y permisos se ejecutan sin preguntar: solo los cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".claude/settings.local.json", "fix": "Claude Code también carga hooks y permisos de este archivo sin preguntar: solo lo cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".githooks/**", "fix": "Los hooks de Git se ejecutan sin preguntar y el pre-commit es la garantía determinista del guardrail: solo los cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".orchestrator/guard.config.json", "fix": "Las reglas del guardrail solo las cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".orchestrator/scripts/guard-vektor-rules.mjs", "fix": "El guardrail solo lo cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".orchestrator/scripts/lib/guard/**", "fix": "El guardrail solo lo cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".orchestrator/scripts/lib/{paths,glob}.mjs", "fix": "El guardrail importa estas librerías: solo las cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".orchestrator/.local/**", "fix": "Identidad de máquina, registros y outbox del bus: solo los escribe el bus. Usa las herramientas mcp__agent-bus__* o npm run bus." }
+      ]
+    },
+    "R7": {
+      "paths": ["src/**"],
+      "allowed_importers": ["src/server/hitl/**", "src/server/google/write/**"],
+      "module_fragment": "server/google/write",
+      "code_extensions": [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]
+    },
+    "R8": {
+      "agent_types": ["db-qa-gatekeeper"],
+      "allow": [
+        "^npm (?:test|t)(?:\\s.*)?$",
+        "^npm run (?:test|lint|typecheck|build)(?:\\s.*)?$",
+        "^npm run test:[A-Za-z0-9:_-]+(?:\\s.*)?$",
+        "^npx vitest run(?:\\s.*)?$",
+        "^npx tsc --noEmit(?:\\s.*)?$",
+        "^npx eslint(?:\\s.*)?$",
+        "^node --test(?:\\s.*)?$",
+        "^(?:npx )?supabase test db(?:\\s.*)?$",
+        "^(?:npx )?supabase db lint(?:\\s.*)?$",
+        "^git (?:status|diff|log|show)(?:\\s.*)?$",
+        "^(?:ls|dir|cat|type|Get-Content|Get-ChildItem|rg|grep|findstr)(?:\\s.*)?$"
+      ],
+      "deny": [
+        { "regex": "\\s--fix(?:-[a-z-]+)?(?=\\s|=|$)", "why": "--fix modifica archivos" },
+        { "regex": "^npx eslint\\b.*\\s(?:-o|--output-file)(?=\\s|=|$)", "why": "-o/--output-file escribe un archivo" },
+        { "regex": "\\s--output(?:-file|File)?(?=\\s|=|$)", "why": "--output escribe un archivo" },
+        { "regex": "\\s--outputFile(?:\\.[A-Za-z]+)?(?=\\s|=|$)", "why": "--outputFile escribe un archivo" },
+        { "regex": "^np[mx]\\b.*\\s(?:-u|--update|--updateSnapshot)(?=\\s|=|$)", "why": "actualizar instantáneas escribe archivos" },
+        { "regex": "^node\\b.*\\s(?:--import|--require|-r|--loader|--experimental-loader|-e|--eval|-p|--print|-i|--interactive)(?=\\s|=|$)", "why": "carga o ejecuta código arbitrario" },
+        { "regex": "\\s--test-reporter-destination(?=\\s|=|$)", "why": "escribe el informe en un archivo" },
+        { "regex": "\\s--cache(?:-location|-file)?(?=\\s|=|$)", "why": "escribe un archivo de caché" },
+        { "regex": "\\s--coverage\\.reportsDirectory(?=\\s|=|$)", "why": "escribe el informe de cobertura en la ruta indicada" },
+        { "regex": "^npx tsc\\b.*\\s(?:--build|-b|--incremental|-i|--tsBuildInfoFile|--watch|-w)(?=\\s|=|$)", "why": "escribe archivos de compilación" },
+        { "regex": "^rg\\b.*\\s--pre(?=\\s|=|$)", "why": "--pre ejecuta otro comando" },
+        { "regex": "\\s--write(?=\\s|=|$)", "why": "--write modifica archivos" },
+        { "regex": "\\s--(?:script-shell|userconfig|globalconfig|prefix|node-options)(?=\\s|=|$)", "why": "cambia qué se ejecuta" },
+        { "regex": "\\s--generateTrace(?=\\s|=|$)", "why": "--generateTrace escribe archivos" },
+        { "regex": "\\s--ext-diff(?=\\s|=|$)", "why": "--ext-diff ejecuta otro programa" }
+      ]
+    }
+  }
+}

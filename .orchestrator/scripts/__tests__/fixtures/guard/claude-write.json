@@ -1,0 +1,13 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "{{ROOT}}{{SEP}}transcript.jsonl",
+  "cwd": "{{ROOT}}",
+  "permission_mode": "acceptEdits",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "{{ROOT}}{{SEP}}{{FILE}}",
+    "content": "{{CONTENT}}"
+  },
+  "tool_use_id": "toolu_fixture_write"
+}

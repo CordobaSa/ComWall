@@ -1,0 +1,17 @@
+{
+  "conversationId": "26a9b1e1-0000-4000-8000-000000000003",
+  "rootConversationId": "26a9b1e1-0000-4000-8000-000000000003",
+  "stepIdx": 5,
+  "cwd": "{{ROOT}}",
+  "workspacePaths": ["{{ROOT}}"],
+  "hookEventName": "PreToolUse",
+  "toolCall": {
+    "id": "call_fixture_cmd",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "{{COMMAND}}",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "Comando de prueba"
+    }
+  }
+}

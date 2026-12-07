@@ -1,0 +1,16 @@
+{
+  "conversationId": "26a9b1e1-0000-4000-8000-000000000001",
+  "rootConversationId": "26a9b1e1-0000-4000-8000-000000000001",
+  "stepIdx": 2,
+  "cwd": "{{ROOT}}",
+  "workspacePaths": ["{{ROOT}}"],
+  "hookEventName": "PreToolUse",
+  "toolCall": {
+    "id": "call_fixture_write",
+    "name": "write_file",
+    "args": {
+      "Content": "{{CONTENT}}",
+      "Path": "{{ROOT}}{{SEP}}{{FILE}}"
+    }
+  }
+}
