@@ -336,7 +336,7 @@ sequenceDiagram
    - `terminationReason === "NO_TOOL_CALL"`;
    - `fullyIdle === true`.
 
-   Si se cumplen, toma un candado local, lanza `dispatch-runner.mjs` con `spawn(process.execPath, …, {detached: true, stdio: "ignore", windowsHide: true}).unref()` y devuelve `{}`. Es el patrón observado en `F0-002`: el hook retorna en <50 ms y el hijo sobrevive a agy. Como `Stop` no se dispara si el turno acaba por un *soft-deny* de permisos, la sesión siguiente también revisa la cola al arrancar.
+   Si se cumplen, toma un candado local, lanza `dispatch-runner.mjs` con `spawn(process.execPath, …, {detached: true, stdio: "ignore", windowsHide: true}).unref()` y sale sin imprimir nada (en Antigravity, un `{}` en `PreToolUse` bloquea; por prudencia ningún hook imprime `{}`). Es el patrón observado en `F0-002`: el hook retorna en <50 ms y el hijo sobrevive a agy. Como `Stop` no se dispara si el turno acaba por un *soft-deny* de permisos, la sesión siguiente también revisa la cola al arrancar.
 3. El runner marca el sobre como `dispatched` con su `machine_id` (dos máquinas no pueden despachar el mismo sobre) y ejecuta desde la raíz del repo, sin shell y con el prompt por stdin:
    `claude -p --agent <assigned_subagent> --worktree <ticket_id> --permission-mode acceptEdits --allowedTools TaskCreate,TaskUpdate,mcp__agent-bus__* --max-turns 80 --output-format json`
    - **Binario:** se resuelve con `resolveClaude()` (`CLAUDE_BIN`, PATH o el ejecutable nativo junto al shim de npm). Con `shell:false`, Windows no ejecuta los `.cmd` ni los `.ps1`.
@@ -373,7 +373,7 @@ Las pruebas con el navegador integrado de Antigravity son siempre interactivas y
   "worktree": { "baseRef": "fresh" },
   "hooks": {
     "SessionStart":   [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.orchestrator/scripts/session-sync.mjs", "--agent", "claude"] }] }],
-    "PreToolUse":     [{ "matcher": "Write|Edit|NotebookEdit|Bash|PowerShell",
+    "PreToolUse":     [{ "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
                          "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.orchestrator/scripts/guard-vektor-rules.mjs", "--agent", "claude"] }] }],
     "WorktreeCreate": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.orchestrator/scripts/worktree-create.mjs"] }] }],
     "TaskCompleted":  [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.orchestrator/scripts/quality-gate.mjs", "--notify-gemini"] }] }],
