@@ -2,7 +2,7 @@
 
 Fuente maestra de reglas para personas y agentes. Si un ticket, un skill o un agente contradice este archivo, gana este archivo. Cambiarlo requiere aprobación humana.
 
-> **Estado del repo (2026-12-07): Fase 0 en curso.** Existen la estructura de carpetas, este archivo y `docs/PLAN_MAESTRO.md`. El bus, el guardrail, los hooks, los agentes y los skills que se mencionan abajo **todavía no existen**: los crean los tickets F0-002 a F0-012. No invoques herramientas que no estén en el repo. Actualiza esta nota al cerrar cada ticket.
+> **Estado del repo (2026-12-07): Fase 0 en curso.** Hechos: F0-001 (repo), F0-002 (spikes, `docs/adr/0001-spikes-fase-0.md`), F0-003 (este archivo) y F0-005 (los 6 skills en `.agents/skills/` y su espejo). El bus, el guardrail, los hooks y los agentes **todavía no existen**: los crean F0-004 y F0-006 a F0-012. No invoques herramientas que no estén en el repo. Actualiza esta nota al cerrar cada ticket.
 
 ## 1. Producto
 

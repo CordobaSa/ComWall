@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "source": ".agents/skills",
+  "skills": {
+    "ai-router-zero-cost": {
+      "SKILL.md": "af04acd11f27b78c70756477afbc111e391748436c800d541381db18cbaba32c",
+      "references/providers.md": "64e5e8071621ae26deba35de6d7e06dfd2e3281e125c780765625fd481cde95c",
+      "references/router-reference.md": "55b38239b3e7f994f3e8872c1bce135a4d19a8f1a57a69e328c73ec44efc8962"
+    },
+    "cloudflare-workers-cron": {
+      "SKILL.md": "760db21f1c1ccd8fef1fb25a6cb7b410fdbe6f4b41cf80c3cdbf01cd457a4042",
+      "references/edge-security.md": "a6eecad65a15d896a9c5c533ffa76db09ab52019bef0968ff5fa9f0703c006c5",
+      "references/next-run-at.md": "2c196b42682ff776ab14d1aaa6c2336a284a964ed9d00aa4cde9debad8f8276a",
+      "references/worker-skeleton.md": "2ee7318dc64d8ae091341a711c88c95d57184499a9b392e3987dc378d1b26472"
+    },
+    "google-oauth-sensitive": {
+      "SKILL.md": "3070391e95f923019f65b688a011c91dbcf93ad56f1177df9c1a4c8465a8f1fa",
+      "references/error-map.md": "c8087493ea13831a40a88922a9a0cf314d765f5c4288c61db9992ddd03a03bd6",
+      "references/verification-checklist.md": "1172997467f19a3c1aadcf13585559f60e300548b7062570fb8a6a641edb2b32"
+    },
+    "neomilitarist-hud": {
+      "SKILL.md": "129a99d61b293121054c597336994b5703c96c9e7c97417aea44478ed207f863",
+      "references/audio.md": "d1803af293b9414dec4083e0f7eb05161897f35fc4d7a20565d7c12dd8fa4dd7",
+      "references/contraste.md": "305ec310c9e4e59a21a92a06b590da13a94ed1dbc50013d56491c79ac9dec52a",
+      "references/qa-visual.md": "90e63d1e1ca38961f6660104f259d37a9ab4444e846140a6ae1bfc6a48592392",
+      "references/tokens-y-layout.md": "170edd031bfc8c989aa03b7d46d7027a0fd9a456026be1ea36c5eb3f75c0ccd7"
+    },
+    "security-audit": {
+      "SKILL.md": "f95722364c90a7064e366699f7b10e0551ece1b85bbb190e856d6118530264d1",
+      "references/data-map-formato.md": "3ed5e679df4eb27061647c5a930d068cf8fc14235b6901fed56c3e4e155e3d1b",
+      "references/fronteras.md": "f82dc12a53b3684ebae606eb48eed7cb7dd6ed89e608ec3631a2dab74ff7d0a5",
+      "references/informe-plantilla.md": "3b360c239849e791ed7dd4080afba469f5ac2cf93edaa3a26544035eddd9aa7b",
+      "references/trampas.md": "8b3452ef9bd0870393eee5d4f3497c510a2d2d7b8f81dfd141f5e5fb757ba41b"
+    },
+    "supabase-rls-hitl": {
+      "SKILL.md": "334fd1d2896acd1a6de8a2fc1e96b8b47a5d850b7bf785943c43ed1ac2952da1",
+      "references/esquema-referencia.sql": "c662f9185a4e63dff4702e98d943e1df80312fb3c17d7dc6d371287edb7d655b",
+      "references/pruebas-referencia.md": "0686a185b30e5b7f958b6e624ed24a3ceee77ae082d66f4d26db2a5cb048f2bd"
+    }
+  }
+}
