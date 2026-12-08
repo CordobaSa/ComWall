@@ -130,7 +130,7 @@ describe('punto 5: solo init crea ops/state', () => {
     const [a] = roots;
     const r1 = await initBus(a);
     assert.equal(r1.created, true);
-    const first = remoteRef(remote);
+    assert.ok(remoteRef(remote), "rama creada en el remoto");
     assert.equal(git(remote, 'rev-list', '--count', 'ops/state'), '1', 'rama huérfana');
     const claim = await commitState(a, claimMutate('F0-ALPHA-001'));
 
@@ -155,7 +155,10 @@ describe('punto 5: solo init crea ops/state', () => {
     assert.equal(r3.created, true);
     assert.equal(questions.length, 1);
     assert.match(questions[0], /vac[ií]a/);
-    assert.notEqual(remoteRef(remote), first);
+    // Se creó vacía: no se restauró el estado con el reclamo. (No se compara con
+    // `first`: dentro del mismo segundo Git genera un commit idéntico, porque
+    // árbol, autor, fecha y mensaje coinciden; pasaba en el CI de Linux.)
+    assert.notEqual(remoteRef(remote), claim.commit);
     assert.deepEqual(readState(a).state.board.tickets, {});
   });
 });
