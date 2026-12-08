@@ -394,7 +394,16 @@ const WRITE_WORDS = new Set([
   'move-item', 'rename-item', 'ren', 'rename', 'touch', 'truncate', 'dd', 'install', 'ln', 'rm', 'del', 'erase',
   'remove-item', 'ri', 'ni', 'sc', 'ac', 'xcopy', 'robocopy', 'cpi', 'mi', 'rni', 'clc', 'clear-content',
   'mklink', 'fsutil', 'icacls', 'attrib', 'chmod', 'chown', 'patch', 'unzip', 'tar', 'expand-archive', 'set-itemproperty',
+  // Descargas a archivo (curl -o, wget -O, Invoke-WebRequest -OutFile).
+  'curl', 'wget', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm',
 ]);
+// Opciones que vuelcan la salida de un comando en un archivo (red team F0-009):
+// git diff|log|show --output, vitest --outputFile, node --test
+// --test-reporter-destination, tsc --outFile/--outDir, -OutFile de PowerShell...
+// Varias van en la lista "allow" de .claude/settings.json (git diff *, npx
+// vitest *, node --test *): sin esto, "git diff --output=.claude/settings.json"
+// pisaba la configuración de hooks sin que R6 lo viera.
+const OUTPUT_FLAG = /(?:^|[\s;&|(])(?:--(?:output(?:-file|-dir(?:ectory)?)?|outputFile(?:\.[A-Za-z]+)?|out-?file|out-?dir|test-reporter-destination|(?:coverage\.)?reportsDirectory|tsBuildInfoFile|generateTrace|log-?file)|-OutFile)(?=[\s=:]|$)/i;
 // Escrituras desde .NET, Node o Python dentro de un comando.
 const SCRIPT_WRITE = /\b(?:WriteAll(?:Text|Lines|Bytes)|AppendAll(?:Text|Lines)|File\]::(?:Create|Copy|Move|Replace|Open(?:Write)?)|writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|copyFileSync|copyFile|renameSync|cpSync|symlinkSync|linkSync|write_text|write_bytes|shutil\.(?:copy\w*|move))\b|\bopen\s*\([^)]*,\s*['"][wax]/i;
 
@@ -410,6 +419,7 @@ export function looksLikeWrite(command) {
   }
   if (/\bsed\s+(?:-[a-z]*i|--in-place)/i.test(text)) return true;
   if (SCRIPT_WRITE.test(text)) return true;
+  if (OUTPUT_FLAG.test(text)) return true;
   for (const toks of looseSegments(text)) {
     for (const t of toks) if (WRITE_WORDS.has(commandName(t))) return true;
   }

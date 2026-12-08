@@ -242,6 +242,16 @@ const CONTENT_KEY = /^(?:target|.*(?:content|replacement|text|summary|descriptio
 const WRITE_LIKE_NAME = /write|edit|replace|sed|patch|create|move|rename|delete|remove|copy|append|insert|save|mkdir|update/i;
 const READ_ONLY_NAME = /^(?:read|view|list|get|search|find|grep|query|stat|describe|show|fetch)(?:[_-]|$|[A-Z])/i;
 const ABS_PATH_LIKE = /^(?:[A-Za-z]:[\\/]|\\\\|\/)[^\n\r]{0,1000}$/;
+/**
+ * Herramientas de agy que ejecutan algo que el guardrail no puede revisar
+ * (vistas en el evento init de agy 1.5.25, red team F0-009). Se deniegan
+ * siempre; .agents/hooks.json debe incluirlas en el matcher del guard.
+ *   - send_command_input: escribe en la entrada de un comando ya lanzado (una
+ *     consola abierta con run_command acepta así cualquier orden sin revisar).
+ *   - notebook_execution: ejecuta las celdas de un cuaderno.
+ *   - run_workflow: ejecuta un flujo con el intérprete de Python integrado.
+ */
+export const GEMINI_OPAQUE_EXEC_TOOLS = new Set(['send_command_input', 'notebook_execution', 'run_workflow']);
 
 /** Recorre recursivamente y devuelve { key, value } de cada string. */
 export function collectStrings(node, key = '', out = [], depth = 0) {
@@ -258,6 +268,9 @@ export function evaluateGemini(input, { cfg, env = process.env, win = IS_WINDOWS
   const tc = input.toolCall;
   if (!tc || typeof tc !== 'object' || Array.isArray(tc)) throw new Error('falta toolCall en el stdin del hook');
   const name = typeof tc.name === 'string' ? tc.name : '';
+  if (GEMINI_OPAQUE_EXEC_TOOLS.has(name.toLowerCase())) {
+    return [violation('R0', `la herramienta ${name} ejecuta algo que el guardrail no puede revisar`, 'Lanza cada orden completa con run_command (una por llamada), sin consolas abiertas, cuadernos ni flujos.')];
+  }
   let args = tc.args;
   if (typeof args === 'string') {
     try {

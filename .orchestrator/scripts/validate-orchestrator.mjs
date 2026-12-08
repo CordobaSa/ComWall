@@ -10,6 +10,8 @@
 //   - .claude/settings.json: hooks en forma exec con los scripts correctos,
 //     matcher del guard, worktree.baseRef y permisos deny;
 //   - .agents/hooks.json: SessionStart, PreToolUse (matcher y timeout) y Stop;
+//   - que no haya otra configuración de Antigravity que cargue hooks o
+//     servidores (.agent/, _agents/, _agent/, .agents/plugins/, plugins.json);
 //   - .mcp.json y .agents/mcp_config.json: servidor agent-bus;
 //   - .github/workflows: actions/checkout fijado por SHA y >= v6.0.3.
 //
@@ -80,9 +82,26 @@ export const GEMINI_HOOKS = {
 export const GEMINI_GUARD_TOOLS = [
   'write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content',
   'notebook_edit', 'sed_file', 'run_command', 'call_mcp_tool',
+  // Ejecutan sin que el guard vea qué (evento init de agy 1.5.25): el guard las deniega,
+  // pero solo si el matcher se las pasa (red team F0-009).
+  'send_command_input', 'notebook_execution', 'run_workflow',
 ];
 export const GEMINI_SCRIPT_PREFIX = '../.orchestrator/scripts/';
 export const GEMINI_GUARD_MAX_TIMEOUT = 10;
+/** Por debajo, el timeout de agy vence antes que el presupuesto propio del guard (1,5 s) más el arranque de Node: fail-open. */
+export const GEMINI_GUARD_MIN_TIMEOUT = 3;
+/** En Claude Code un hook que vence su timeout no bloquea: el guard necesita más que su presupuesto (4 s). */
+export const CLAUDE_GUARD_MIN_TIMEOUT = 10;
+
+/**
+ * Otras raíces y archivos de los que Antigravity carga hooks o servidores sin
+ * preguntar (docs de agy-customizations; .agent/, _agents/ y
+ * .agents/plugins/<x>/hooks.json comprobados con agy 1.5.25). El repo solo usa
+ * .agents/hooks.json y .agents/mcp_config.json.
+ */
+export const GEMINI_STRAY_ROOTS = ['.agent', '_agents', '_agent'];
+export const GEMINI_STRAY_FILES = ['.agents/plugins.json', '.agents/skills.json'];
+export const GEMINI_PLUGINS_DIR = '.agents/plugins';
 
 /** SHA conocidos de actions/checkout con soporte SHA-256 (>= v6.0.3, ADR 0001). Igual que __tests__/ci-workflows.test.mjs. */
 export const CHECKOUT_KNOWN = new Map([['3d3c42e5aac5ba805825da76410c181273ba90b1', 'v7.0.1']]);
@@ -375,6 +394,10 @@ export function checkClaudeSettings(root) {
   if (!isObj(data)) return [`${rel}: debe ser un objeto JSON`];
 
   if (!isObj(data.worktree) || data.worktree.baseRef !== 'fresh') problems.push(`${rel}: worktree.baseRef debe ser "fresh"`);
+  if (data.disableAllHooks === true) problems.push(`${rel}: "disableAllHooks": true apaga el guard y la compuerta`);
+  if (isObj(data.permissions) && data.permissions.defaultMode === 'bypassPermissions') {
+    problems.push(`${rel}: permissions.defaultMode "bypassPermissions" aprueba cualquier comando sin preguntar`);
+  }
 
   const hooks = isObj(data.hooks) ? data.hooks : null;
   if (!hooks) problems.push(`${rel}: falta "hooks"`);
@@ -420,6 +443,9 @@ export function checkClaudeSettings(root) {
       }
       for (const { handler } of matches) {
         if (handler.timeout !== undefined && !(Number.isFinite(handler.timeout) && handler.timeout > 0)) problems.push(`${rel}: hooks.${event}: timeout inválido`);
+        else if (event === 'PreToolUse' && handler.timeout !== undefined && handler.timeout < CLAUDE_GUARD_MIN_TIMEOUT) {
+          problems.push(`${rel}: hooks.PreToolUse: el guard necesita "timeout" >= ${CLAUDE_GUARD_MIN_TIMEOUT} s o ninguno (es ${handler.timeout}; un hook que vence no bloquea)`);
+        }
       }
     }
   }
@@ -512,12 +538,38 @@ export function checkGeminiHooks(root) {
         } catch {
           problems.push(`${rel}: el matcher del guard no es una expresión regular válida`);
         }
+        // agy evalúa el matcher con RE2 (Go): sin lookaround ni referencias
+        // atrás. JavaScript las acepta, pero agy no compilaría el matcher.
+        if (typeof x.group?.matcher === 'string' && /\(\?<?[=!]|\\[1-9]|\\k</.test(x.group.matcher)) {
+          problems.push(`${rel}: el matcher del guard usa lookaround o referencias atrás, que agy (RE2) no admite`);
+        }
         const t = x.handler.timeout;
-        if (!(Number.isFinite(t) && t > 0 && t <= GEMINI_GUARD_MAX_TIMEOUT)) {
-          problems.push(`${rel}: el guard necesita "timeout" entre 1 y ${GEMINI_GUARD_MAX_TIMEOUT} s (es ${JSON.stringify(t ?? null)}; por defecto serían 30 s y un hook que vence deja pasar la acción)`);
+        if (!(Number.isFinite(t) && t >= GEMINI_GUARD_MIN_TIMEOUT && t <= GEMINI_GUARD_MAX_TIMEOUT)) {
+          problems.push(`${rel}: el guard necesita "timeout" entre ${GEMINI_GUARD_MIN_TIMEOUT} y ${GEMINI_GUARD_MAX_TIMEOUT} s (es ${JSON.stringify(t ?? null)}; por defecto serían 30 s, con menos de ${GEMINI_GUARD_MIN_TIMEOUT} vence antes que el guard, y un hook que vence deja pasar la acción)`);
         }
       }
     }
+  }
+  return problems;
+}
+
+/**
+ * Configuración de Antigravity fuera de .agents/hooks.json y
+ * .agents/mcp_config.json: otras raíces (.agent/, _agents/, _agent/), plugins
+ * (.agents/plugins/<x>/hooks.json y mcp_config.json, que se activan solos) y
+ * registros (plugins.json, skills.json). Cualquiera de ellos ejecutaría
+ * comandos o servidores que este validador no revisa.
+ */
+export function checkGeminiStray(root) {
+  const problems = [];
+  for (const d of GEMINI_STRAY_ROOTS) {
+    if (existsSync(join(root, d))) problems.push(`${d}/: Antigravity también carga hooks y servidores de aquí; el repo solo usa .agents/`);
+  }
+  for (const f of GEMINI_STRAY_FILES) {
+    if (existsSync(join(root, ...f.split('/')))) problems.push(`${f}: registra plugins o skills fuera de .agents/ (con sus hooks y servidores); el repo no lo usa`);
+  }
+  if (existsSync(join(root, ...GEMINI_PLUGINS_DIR.split('/')))) {
+    problems.push(`${GEMINI_PLUGINS_DIR}/: cada plugin trae hooks y servidores que Antigravity activa sin preguntar; el repo no usa plugins`);
   }
   return problems;
 }
@@ -637,6 +689,7 @@ export function validateOrchestrator(root) {
   for (const n of CLAUDE_AGENTS) problems.push(...checkClaudeAgent(root, n, { busServers, readOnlyAgents }));
   problems.push(...checkClaudeSettings(root));
   problems.push(...checkGeminiHooks(root));
+  problems.push(...checkGeminiStray(root));
   problems.push(...checkClaudeMcp(root));
   problems.push(...checkGeminiMcp(root));
   problems.push(...checkWorkflows(root));

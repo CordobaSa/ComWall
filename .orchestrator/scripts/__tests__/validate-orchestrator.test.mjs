@@ -369,7 +369,7 @@ describe('.agents/hooks.json', () => {
       if (t === undefined) delete h['vektor-guard'].PreToolUse[0].hooks[0].timeout;
       else h['vektor-guard'].PreToolUse[0].hooks[0].timeout = t;
       putJson(root, rel, h);
-      has(checkGeminiHooks(root), /necesita "timeout" entre 1 y 10/);
+      has(checkGeminiHooks(root), /necesita "timeout" entre 3 y 10/);
     }
   });
   test('guard desactivado', () => {

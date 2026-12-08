@@ -112,7 +112,13 @@
         { "pattern": ".orchestrator/templates/**", "fix": "Las plantillas son las instrucciones que el bus da a cada agente: solo las cambia una persona. Describe el cambio en tu handoff." },
         { "pattern": ".orchestrator/schemas/**", "fix": "Los esquemas validan sobres, tableros y veredictos del bus: solo los cambia una persona. Describe el cambio en tu handoff." },
         { "pattern": ".claude/agents/**", "fix": "Las definiciones de agentes fijan sus herramientas y permisos: solo las cambia una persona. Describe el cambio en tu handoff." },
-        { "pattern": ".agents/agents/**", "fix": "Las definiciones de agentes fijan sus herramientas y permisos: solo las cambia una persona. Describe el cambio en tu handoff." }
+        { "pattern": ".agents/agents/**", "fix": "Las definiciones de agentes fijan sus herramientas y permisos: solo las cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".agents/plugins/**", "fix": "Antigravity carga sin preguntar los hooks y servidores de cada plugin (plugins/<nombre>/hooks.json y mcp_config.json): solo los cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".agents/plugins.json", "fix": "Este archivo registra plugins de Antigravity, con sus hooks y servidores: solo lo cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".agents/skills.json", "fix": "Este archivo registra carpetas de skills de Antigravity: solo lo cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".agent/**", "fix": "Antigravity también carga hooks y servidores de .agent/: el repo solo usa .agents/ y solo una persona añade configuración. Describe el cambio en tu handoff." },
+        { "pattern": "_agents/**", "fix": "Antigravity también carga hooks y servidores de _agents/: el repo solo usa .agents/ y solo una persona añade configuración. Describe el cambio en tu handoff." },
+        { "pattern": "_agent/**", "fix": "Antigravity también carga hooks y servidores de _agent/: el repo solo usa .agents/ y solo una persona añade configuración. Describe el cambio en tu handoff." }
       ]
     },
     "R7": {
