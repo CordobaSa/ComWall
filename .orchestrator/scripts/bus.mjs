@@ -78,16 +78,18 @@ export function activeTicket(root, env = process.env, { worktree, orchestrator }
  * abre una conexión SMB a ese host (y entrega las credenciales de la sesión).
  */
 export function assertWorktreePathArg(worktreePath) {
+  // Primero las rutas de red y de dispositivo, para que el rechazo sea el mismo
+  // en Windows y en POSIX (allí "\\host\recurso" ni siquiera es absoluta).
+  if (typeof worktreePath === 'string' && (/^[\\/]{2}/.test(worktreePath) || /[\0\r\n]/.test(worktreePath))) {
+    throw new PreconditionError(
+      'BAD_ARGUMENT',
+      `worktree_path no puede ser una ruta de red (UNC) ni de dispositivo: ${JSON.stringify(worktreePath)}. Usa la ruta local de tu worktree (p. ej. C:/... o /home/...).`,
+    );
+  }
   if (typeof worktreePath !== 'string' || !isAbsolute(worktreePath)) {
     throw new PreconditionError(
       'BAD_ARGUMENT',
       `worktree_path debe ser la ruta absoluta de tu árbol de trabajo (tu directorio actual), no ${JSON.stringify(worktreePath)}.`,
-    );
-  }
-  if (/^[\\/]{2}/.test(worktreePath) || /[\0\r\n]/.test(worktreePath)) {
-    throw new PreconditionError(
-      'BAD_ARGUMENT',
-      `worktree_path no puede ser una ruta de red (UNC) ni de dispositivo: ${JSON.stringify(worktreePath)}. Usa la ruta local de tu worktree (p. ej. C:/... o /home/...).`,
     );
   }
 }

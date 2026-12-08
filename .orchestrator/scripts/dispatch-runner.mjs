@@ -135,11 +135,27 @@ async function runClaudeOnce({ root, envelope, def, claude, maxTurns, timeoutMs,
   return { ok: !reason, reason, result, file };
 }
 
-/** ¿Publicó el ticket su handoff después de este despacho? (sobre de revisión hijo en to-gemini). */
-function handoffAfter(state, envelope, sinceIso) {
+/**
+ * ¿Publicó el ticket su handoff después de este despacho? Cuenta un sobre de
+ * revisión en to-gemini que sea hijo de este despacho o que no existiera antes
+ * de lanzar claude (`knownIds`). No se compara por fecha: con relojes de
+ * resolución gruesa, una revisión anterior puede tener la misma marca de tiempo
+ * que el despacho y pasaría por nueva.
+ */
+export function handoffAfter(state, envelope, knownIds) {
   return (state.queues['to-gemini']?.envelopes ?? []).find(
-    (e) => e.ticket_id === envelope.ticket_id && (e.parent_envelope_id === envelope.envelope_id || String(e.created_at) >= sinceIso),
+    (e) => e.ticket_id === envelope.ticket_id && (e.parent_envelope_id === envelope.envelope_id || !knownIds.has(e.envelope_id)),
   );
+}
+
+/** Ids de los sobres que ya están en to-gemini (antes de lanzar claude). */
+function knownReviewIds(root, log) {
+  try {
+    return new Set((readState(root, { fetch: false }).state.queues['to-gemini']?.envelopes ?? []).map((e) => e.envelope_id));
+  } catch (err) {
+    log.warn(`no se pudo leer to-gemini antes de lanzar claude: ${err.message}`);
+    return null;
+  }
 }
 
 async function safeOp(root, op, args, as, log) {
@@ -152,11 +168,13 @@ async function safeOp(root, op, args, as, log) {
 }
 
 /** Ejecuta claude para un sobre ya despachado, con un reintento. Nunca rechaza. */
-async function runClaudeEnvelope({ root, envelope, def, claude, cfg, timeoutMs, env, log, sinceIso }) {
+async function runClaudeEnvelope({ root, envelope, def, claude, cfg, timeoutMs, env, log }) {
   const id = envelope.envelope_id;
   const reasons = [];
   for (let attempt = 1; attempt <= MAX_CLAUDE_ATTEMPTS; attempt++) {
     log.info(`claude -p para ${envelope.ticket_id} (${id}), intento ${attempt}`, { agent: envelope.assigned_subagent, intent: envelope.intent });
+    // Sin la lista previa solo cuenta un hijo explícito del despacho.
+    const known = knownReviewIds(root, log) ?? { has: () => true };
     const r = await runClaudeOnce({ root, envelope, def, claude, maxTurns: cfg.dispatch.claude_max_turns, timeoutMs, env, attempt });
     let state = null;
     try {
@@ -164,7 +182,7 @@ async function runClaudeEnvelope({ root, envelope, def, claude, cfg, timeoutMs, 
     } catch (err) {
       log.warn(`no se pudo leer el tablero tras claude: ${err.message}`);
     }
-    const review = state ? handoffAfter(state, envelope, sinceIso) : null;
+    const review = state ? handoffAfter(state, envelope, known) : null;
     if (review) {
       await safeOp(root, 'consume', { envelope_id: id, reason: `Handoff publicado (revisión ${review.envelope_id}).` }, AS_BUS('claude'), log);
       log.info(`${envelope.ticket_id}: handoff publicado tras el intento ${attempt}`, { review: review.envelope_id, claude_ok: r.ok });
@@ -267,7 +285,6 @@ async function processQueues({ root, queues, ticket, env, log, summary, fetchImp
           break;
         }
         seen.add(e.envelope_id);
-        const sinceIso = new Date(Date.now() - 1000).toISOString();
         let marked;
         try {
           marked = await runOp(root, 'mark_dispatched', { envelope_id: e.envelope_id, reason: 'Despachado por dispatch-runner.' }, AS_BUS('claude'));
@@ -282,7 +299,7 @@ async function processQueues({ root, queues, ticket, env, log, summary, fetchImp
         }
         incrementDaily(root);
         const fresh = marked.state.queues['to-claude'].envelopes.find((x) => x.envelope_id === e.envelope_id) ?? e;
-        const job = runClaudeEnvelope({ root, envelope: fresh, def: defs[e.ticket_id], claude, cfg, timeoutMs, env, log, sinceIso })
+        const job = runClaudeEnvelope({ root, envelope: fresh, def: defs[e.ticket_id], claude, cfg, timeoutMs, env, log })
           .then((r) => summary.claude_runs.push(r))
           .catch((err) => log.error(`error inesperado con ${e.envelope_id}`, { stack: err.stack }))
           .finally(() => running.delete(e.envelope_id));
