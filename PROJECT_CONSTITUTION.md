@@ -2,7 +2,7 @@
 
 Fuente maestra de reglas para personas y agentes. Si un ticket, un skill o un agente contradice este archivo, gana este archivo. Cambiarlo requiere aprobación humana.
 
-> **Estado del repo (2026-12-07): Fase 0 en curso.** Hechos: F0-001 (repo), F0-002 (spikes, `docs/adr/0001-spikes-fase-0.md`), F0-003 (este archivo), F0-004 (guardrail: `npm run guard:audit`), F0-005 (los 6 skills en `.agents/skills/` y su espejo) y F0-006 (bus: `npm run bus`, rama `ops/state`). Los hooks, la compuerta de calidad y los agentes **todavía no existen**: los crean F0-007 a F0-012. El guardrail y el servidor MCP del bus aún no están conectados en la configuración de Claude Code ni de Antigravity. No invoques herramientas que no estén en el repo. Actualiza esta nota al cerrar cada ticket.
+> **Estado del repo (2026-12-07): Fase 0 en curso.** Hechos: F0-001 (repo), F0-002 (spikes, `docs/adr/0001-spikes-fase-0.md`), F0-003 (este archivo), F0-004 (guardrail: `npm run guard:audit`), F0-005 (los 6 skills en `.agents/skills/` y su espejo), F0-006 (bus: `npm run bus`, rama `ops/state`), F0-007 (despacho), F0-008 (compuerta: `npm run gate`; sesión: `npm run session:start|end`), F0-010 (`npm run setup:machine`, `doctor`, `ticket:resume`, hooks de Git) y F0-011 (CI). Los agentes y la conexión de hooks y servidor MCP en Claude Code y Antigravity **todavía no existen**: los crea F0-009; F0-012 es la prueba de humo. No invoques herramientas que no estén en el repo. Actualiza esta nota al cerrar cada ticket.
 
 ## 1. Producto
 
@@ -100,7 +100,7 @@ Restricción de diseño: 10 ms de CPU por petición. Las páginas se prerenderiz
 - **Un ticket, un dueño, una rama.** Dos tickets en curso nunca comparten archivos.
 - **El tablero no se edita a mano.** `board.json`, `queue/` y `handoffs/` viven en la rama `ops/state` y solo los escribe el bus.
 - **Skills:** la fuente única es `.agents/skills/`. `.claude/skills/` es un espejo generado; no se edita.
-- **Circuito:** un ticket que cruza tres veces entre orquestadores se bloquea, y solo una persona lo reabre.
+- **Circuito:** un ticket admite como máximo tres rondas de corrección (revisión que pide cambios, corrección y nueva revisión); la cuarta petición de cambios lo bloquea, y solo una persona lo reabre. En el bus equivale a `max_hops: 8` (decisión del 2026-12-07).
 
 ## 8. Git
 

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verdict.schema.json",
+  "title": "Veredicto de la revisión de un handoff (gemini-review.mjs)",
+  "type": "object",
+  "required": ["verdict", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "verdict": { "type": "string", "enum": ["approve", "request_changes", "needs_browser_qa"] },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "findings": {
+      "type": "array",
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/finding" }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "description": "Hallazgo: referencia un criterio (acceptance_id) o un archivo (file).",
+      "type": "object",
+      "required": ["severity", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "acceptance_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$" },
+        "file": { "$ref": "common.schema.json#/$defs/repo_path" },
+        "line": { "type": "integer", "minimum": 1 },
+        "severity": { "type": "string", "enum": ["blocker", "major", "minor", "info"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 }
+      },
+      "anyOf": [{ "required": ["acceptance_id"] }, { "required": ["file"] }]
+    }
+  }
+}

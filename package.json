@@ -23,6 +23,8 @@
     "setup:machine": "node .orchestrator/scripts/setup-machine.mjs",
     "doctor": "node .orchestrator/scripts/doctor.mjs",
     "ticket:resume": "node .orchestrator/scripts/ticket-resume.mjs",
-    "worktrees:prune": "node .orchestrator/scripts/worktrees-prune.mjs"
+    "worktrees:prune": "node .orchestrator/scripts/worktrees-prune.mjs",
+    "dispatch:run": "node .orchestrator/scripts/dispatch-runner.mjs",
+    "review:gemini": "node .orchestrator/scripts/gemini-review.mjs"
   }
 }
