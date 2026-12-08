@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node .orchestrator/scripts/git-hook.mjs pre-commit "$@"

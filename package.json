@@ -19,6 +19,10 @@
     "bus:status": "node .orchestrator/scripts/bus.mjs status",
     "session:start": "node .orchestrator/scripts/session-sync.mjs --agent cli",
     "session:end": "node .orchestrator/scripts/session-end.mjs",
-    "gate": "node .orchestrator/scripts/quality-gate.mjs --ticket"
+    "gate": "node .orchestrator/scripts/quality-gate.mjs --ticket",
+    "setup:machine": "node .orchestrator/scripts/setup-machine.mjs",
+    "doctor": "node .orchestrator/scripts/doctor.mjs",
+    "ticket:resume": "node .orchestrator/scripts/ticket-resume.mjs",
+    "worktrees:prune": "node .orchestrator/scripts/worktrees-prune.mjs"
   }
 }
