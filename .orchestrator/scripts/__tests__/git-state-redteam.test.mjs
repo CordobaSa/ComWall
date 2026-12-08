@@ -201,7 +201,7 @@ describe('rama ops/state borrada en el remoto', () => {
 
     await assert.rejects(commitState(a, claimMutate('F0-DELTA-001')), (err) => {
       assert.equal(err.code, 'STATE_MISSING', err.message);
-      assert.match(err.message, /bus -- init/);
+      assert.match(err.message, /npm run bus:init/);
       return true;
     });
     assert.equal(remoteRef(remote), '', 'no se creó una rama vacía');

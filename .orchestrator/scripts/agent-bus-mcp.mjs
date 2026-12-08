@@ -12,24 +12,23 @@
 
 import { existsSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
 
-import { activeTicket, isMainModule, runOp } from './bus.mjs';
 import {
-  DefinitionsError, INTENTS, PreconditionError, SUBAGENTS, branchFor, defaultIds, loadDefinitions, missingDependencies,
-  prepareState, publishHandoff,
+  activeTicket, assertWorktreePathArg, checkBranchPushable, isMainModule, loadGate, loadTicketDefinitions, resolvePublishTree, runOp,
+} from './bus.mjs';
+import {
+  DefinitionsError, INTENTS, PreconditionError, SUBAGENTS, defaultIds, missingDependencies, prepareState, publishHandoff, resolveDispatchFields,
 } from './lib/board.mjs';
 import { GitError, listOutbox, loadConfig, materializeView, readState, runGit } from './lib/git-state.mjs';
 import { createLogger } from './lib/log.mjs';
 import { loadMachine } from './lib/machine.mjs';
-import { SCRIPT_REPO_ROOT, currentBranch } from './lib/paths.mjs';
+import { SCRIPT_REPO_ROOT } from './lib/paths.mjs';
 import { formatErrors, validate } from './lib/schema.mjs';
 
 export const SUPPORTED_PROTOCOLS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 export const DEFAULT_PROTOCOL = '2025-06-18';
-const SERVER_INFO = { name: 'agent-bus', title: 'Bus VEKTOR', version: '0.1.0' };
-const HERE = dirname(fileURLToPath(import.meta.url));
+const SERVER_INFO = { name: 'agent-bus', title: 'Bus VEKTOR', version: '0.2.0' };
 
 const root = process.env.VEKTOR_REPO_ROOT ? resolve(process.env.VEKTOR_REPO_ROOT) : SCRIPT_REPO_ROOT;
 const caller = ['claude', 'gemini'].includes(process.env.VEKTOR_ORCHESTRATOR) ? process.env.VEKTOR_ORCHESTRATOR : null;
@@ -56,12 +55,17 @@ const AC_ITEMS = {
 };
 const dispatchSchema = (to) => ({
   type: 'object',
-  required: ['ticket_id', 'intent', 'assigned_subagent'],
+  required: ['ticket_id', 'intent'],
   additionalProperties: false,
   properties: {
     ticket_id: TICKET_ID,
     intent: str('Qué se pide.', { enum: INTENTS }),
-    assigned_subagent: str(`Subagente de ${to} que hará el trabajo.`, { enum: SUBAGENTS[to] }),
+    assigned_subagent: str(
+      to === 'gemini'
+        ? 'Subagente de gemini que hará el trabajo. Con intent review lo fija el bus (vektor-architect): omítelo o pon ese valor.'
+        : 'Opcional: lo fija el bus con la definición del ticket (su assigned_subagent, o db-qa-gatekeeper si el ticket es de Gemini). Si lo pones, debe coincidir.',
+      { enum: SUBAGENTS[to] },
+    ),
     acceptance_criteria: { ...AC_ITEMS, description: 'Opcional: por defecto, los criterios de la definición del ticket.' },
     findings: {
       type: 'array',
@@ -79,7 +83,11 @@ const dispatchSchema = (to) => ({
         },
       },
     },
-    read_context: { type: 'array', items: str('Ruta relativa al repo'), description: 'Opcional: archivos que debe leer el receptor.' },
+    read_context: {
+      type: 'array',
+      items: str('Ruta relativa al repo'),
+      description: 'Opcional: subconjunto del read_context de la definición del ticket que debe leer el receptor. Vacío u omitido: el de la definición.',
+    },
     parent_envelope_id: str('Sobre al que responde este (si responde a uno).'),
   },
 });
@@ -103,13 +111,18 @@ export const TOOLS = [
     name: 'publish_handoff',
     title: 'Publicar handoff',
     description:
-      'Ejecuta la compuerta de calidad del ticket; si pasa, sube la rama, registra el handoff con la evidencia de cada criterio y encola la revisión para el otro orquestador. Si falla, devuelve los errores para corregirlos.',
+      'Ejecuta la compuerta de calidad del ticket; si pasa, sube la rama, registra el handoff con la evidencia de cada criterio y encola la revisión para el otro orquestador. Si falla, devuelve los errores para corregirlos. ' +
+      'Si trabajas en un worktree propio (p. ej. un subagente con isolation: worktree), pasa worktree_path con la ruta absoluta de tu directorio de trabajo actual: la compuerta evalúa ese árbol y su HEAD se sube a feat/<ID> sin forzar. Confirma antes todos tus cambios.',
     inputSchema: {
       type: 'object',
       required: ['ticket_id', 'summary', 'evidence'],
       additionalProperties: false,
       properties: {
         ticket_id: TICKET_ID,
+        worktree_path: str(
+          'Opcional. Ruta absoluta de tu árbol de trabajo (tu directorio actual, el resultado de pwd) si no es el checkout principal: un worktree de este repo en la rama feat/<ID> del ticket o wt/<algo>.',
+          { minLength: 1, maxLength: 4096 },
+        ),
         summary: str('Qué cambiaste, en una o dos frases.'),
         evidence: {
           type: 'array',
@@ -128,14 +141,14 @@ export const TOOLS = [
     name: 'dispatch_to_claude',
     title: 'Enviar sobre a Claude',
     description:
-      'Valida y encola un sobre para el orquestador Claude. allowed_files sale siempre de la definición del ticket. Se rechaza si el circuito está abierto o hay solape de archivos.',
+      'Valida y encola un sobre para el orquestador Claude. allowed_files y el subagente salen siempre de la definición del ticket; read_context solo puede ser un subconjunto del de la definición. Se rechaza si el circuito está abierto o hay solape de archivos.',
     inputSchema: dispatchSchema('claude'),
   },
   {
     name: 'dispatch_to_gemini',
     title: 'Enviar sobre a Gemini',
     description:
-      'Valida y encola un sobre para el orquestador Gemini. allowed_files sale siempre de la definición del ticket. Se rechaza si el circuito está abierto.',
+      'Valida y encola un sobre para el orquestador Gemini. allowed_files sale siempre de la definición del ticket; read_context solo puede ser un subconjunto del de la definición; una revisión (intent review) la recibe siempre vektor-architect. Se rechaza si el circuito está abierto.',
     inputSchema: dispatchSchema('gemini'),
   },
 ];
@@ -157,13 +170,25 @@ function requireCaller(action) {
   }
 }
 
-function checkActiveTicket(ticketId) {
-  const active = activeTicket(root);
-  if (active && active !== ticketId) {
-    throw new ToolError(
-      'ACTIVE_TICKET_MISMATCH',
-      `Esta sesión trabaja en ${active} (por su rama o VEKTOR_TICKET) y no puede operar sobre ${ticketId}.`,
-    );
+/**
+ * La sesión (por la rama de la raíz del servidor o VEKTOR_TICKET) y, si se
+ * indica, el árbol de trabajo desde el que se publica deben ser del ticket.
+ */
+function checkActiveTicket(ticketId, worktreePath) {
+  // Solo cuentan las ramas del propio orquestador: el checkout principal es de
+  // Gemini y su arch/<ID> no limita a los subagentes de Claude (ni al revés).
+  const actives = [activeTicket(root, process.env, { orchestrator: caller })];
+  if (worktreePath !== undefined && worktreePath !== null) {
+    assertWorktreePathArg(worktreePath); // antes de tocar el disco: nunca rutas UNC
+    if (existsSync(worktreePath)) actives.push(activeTicket(root, process.env, { worktree: worktreePath, orchestrator: caller }));
+  }
+  for (const active of actives) {
+    if (active && active !== ticketId) {
+      throw new ToolError(
+        'ACTIVE_TICKET_MISMATCH',
+        `Esta sesión trabaja en ${active} (por su rama, la de su worktree o VEKTOR_TICKET) y no puede operar sobre ${ticketId}.`,
+      );
+    }
   }
 }
 
@@ -200,11 +225,17 @@ async function toolReadBoard() {
   materializeView(root, known.state, { ref: known.ref, stale: known.stale });
   let defs = {};
   let definitionsError;
+  let definitionsInfo = null;
   try {
-    defs = loadDefinitions(root);
+    definitionsInfo = loadTicketDefinitions(root);
+    defs = definitionsInfo.defs;
   } catch (err) {
     definitionsError = err.message;
   }
+  const warnings = [];
+  if (known.stale) warnings.push('Sin conexión: este es el último estado conocido.');
+  if (!known.exists && !known.stale) warnings.push('ops/state no existe en el remoto: ninguna operación funcionará hasta que una persona ejecute npm run bus:init.');
+  if (definitionsInfo?.warning) warnings.push(definitionsInfo.warning);
   const ids = [...new Set([...Object.keys(known.state.board.tickets), ...Object.keys(defs)])].sort();
   const mine = caller ? known.state.queues[`to-${caller}`].envelopes.filter((e) => ['queued', 'dispatched'].includes(e.status)) : [];
   return {
@@ -214,12 +245,14 @@ async function toolReadBoard() {
     ref: known.ref,
     caller,
     machine_id: loadMachine(root).machine_id,
-    active_ticket: activeTicket(root),
+    active_ticket: activeTicket(root, process.env, { orchestrator: caller }),
     tickets: ids.map((id) => ticketSummary(known.state, defs, id)),
     pending_for_caller: mine,
     outbox_pending: listOutbox(root).length,
+    definitions_source: definitionsInfo?.source ?? null,
+    definitions_ref: definitionsInfo?.ref ?? null,
     ...(definitionsError ? { definitions_error: definitionsError } : {}),
-    ...(known.stale ? { warning: 'Sin conexión: este es el último estado conocido.' } : {}),
+    ...(warnings.length ? { warning: warnings.join(' ') } : {}),
   };
 }
 
@@ -229,7 +262,7 @@ async function toolClaim(args) {
   checkActiveTicket(args.ticket_id);
   const res = await runOp(root, 'claim', { ticket_id: args.ticket_id }, { orchestrator: caller });
   const t = res.state.board.tickets[args.ticket_id];
-  const def = loadDefinitions(root)[args.ticket_id];
+  const def = loadTicketDefinitions(root).defs[args.ticket_id];
   return {
     ok: true,
     ticket_id: args.ticket_id,
@@ -243,28 +276,30 @@ async function toolClaim(args) {
   };
 }
 
-async function loadGate() {
-  const file = join(HERE, 'quality-gate.mjs');
-  if (!existsSync(file)) return null;
-  const mod = await import(pathToFileURL(file).href);
-  if (typeof mod.runGate !== 'function') {
-    throw new ToolError('GATE_UNAVAILABLE', 'quality-gate.mjs no exporta runGate({root, ticketId, def}); no se puede publicar.');
-  }
-  return mod.runGate;
-}
-
 async function toolPublish(args) {
   requireCaller('publicar un handoff');
   requireArgs(args, ['ticket_id', 'summary', 'evidence']);
-  checkActiveTicket(args.ticket_id);
+  const worktreePath = args.worktree_path;
+  checkActiveTicket(args.ticket_id, worktreePath);
+  // Configuración y definiciones salen SIEMPRE de la raíz del servidor (y, con
+  // definitions_ref, del ref confirmado), nunca del worktree de quien publica.
   const config = loadConfig(root);
-  const defs = loadDefinitions(root);
+  const defs = loadTicketDefinitions(root, { config }).defs;
   const def = defs[args.ticket_id];
-  if (!def) throw new ToolError('TICKET_NOT_DEFINED', `El ticket ${args.ticket_id} no está definido en esta rama.`);
+  if (!def) throw new ToolError('TICKET_NOT_DEFINED', `El ticket ${args.ticket_id} no está definido en las definiciones de tickets del bus.`);
   const machine = loadMachine(root);
 
   // Comprobación previa barata (arriendo, estado, evidencia) antes de la compuerta, que es cara.
   const known = readState(root);
+  if (known.missing_remote) {
+    // Sin ops/state no hay tablero contra el que comprobar nada: el error útil
+    // es este, no el de arriendo que daría el estado vacío (y no se gasta la compuerta).
+    throw new GitError(
+      `La rama ${config.state_branch} no existe en el remoto "${config.remote}". Ninguna operación la crea salvo init: ` +
+        'una persona debe ejecutar npm run bus:init y después repetir la operación.',
+      { code: 'STATE_MISSING' },
+    );
+  }
   const ctx = { machine_id: machine.machine_id, orchestrator: caller, config };
   try {
     publishHandoff(prepareState(known.state, defs, ctx), defs, { ...args, gate: { passed: true, report: '' } }, ctx);
@@ -275,39 +310,47 @@ async function toolPublish(args) {
 
   // Compuerta: no existe handoff sin compuerta.
   const runGate = await loadGate();
-  let gate;
-  if (runGate) {
-    const r = await runGate({ root, ticketId: args.ticket_id, def });
-    gate = { passed: !!r?.passed, report: String(r?.report ?? '') };
-  } else if (config.allow_publish_without_gate) {
-    gate = { passed: true, report: 'Compuerta no instalada (quality-gate.mjs, F0-008): publicado sin compuerta porque config.allow_publish_without_gate = true.' };
-  } else {
+  if (!runGate && !config.allow_publish_without_gate) {
     throw new ToolError(
       'GATE_UNAVAILABLE',
       'No se puede publicar: la compuerta de calidad (.orchestrator/scripts/quality-gate.mjs, ticket F0-008) no está instalada en este checkout y config.allow_publish_without_gate es false. No existe handoff sin compuerta: espera a F0-008 o pide a una persona que cambie la configuración.',
     );
   }
 
-  // Rama del ticket: se sube el commit actual (sin forzar) si la compuerta pasó.
-  // Siempre la que dicta la definición, nunca un valor leído del tablero.
-  let push;
-  const branch = branchFor(def);
-  if (gate.passed) {
-    const current = currentBranch(root);
-    if (current && current !== branch && !current.startsWith('wt/')) {
-      throw new ToolError('WRONG_BRANCH', `Estás en la rama ${current}; el handoff de ${args.ticket_id} se publica desde ${branch} (o un worktree wt/*).`);
+  // Árbol que se publica (raíz del servidor o worktree_path) y commit que se
+  // sube a la rama que dicta la definición, nunca un valor leído del tablero.
+  // Antes de gastar la compuerta: si la rama remota tiene commits que este
+  // HEAD no contiene, el push sin forzar fallaría.
+  const tree = resolvePublishTree(root, { ticketId: args.ticket_id, def, worktreePath });
+  checkBranchPushable(tree.workRoot, config, { commit: tree.commit, ref: tree.branch });
+
+  let gate;
+  if (runGate) {
+    const r = await runGate({ root: tree.workRoot, ticketId: args.ticket_id, def });
+    gate = { passed: !!r?.passed, report: String(r?.report ?? '') };
+    // La compuerta evalúa el árbol de trabajo y se sube tree.commit: si el HEAD
+    // cambió mientras corría (un commit concurrente), lo evaluado no es lo que
+    // se subiría. No se registra nada: se vuelve a publicar con el árbol quieto.
+    const after = runGit(tree.workRoot, ['rev-parse', 'HEAD']);
+    const headNow = after.status === 0 ? after.stdout.toString('utf8').trim() : null;
+    if (headNow !== tree.commit) {
+      throw new ToolError(
+        'TREE_CHANGED',
+        `El HEAD de ${tree.workRoot} cambió mientras corría la compuerta (${tree.commit.slice(0, 12)} -> ${String(headNow).slice(0, 12)}): ` +
+          'no se sube nada ni se registra el intento. No confirmes cambios durante publish_handoff y vuelve a publicar.',
+      );
     }
-    const head = runGit(root, ['rev-parse', 'HEAD']);
-    if (head.status !== 0) throw new ToolError('NO_COMMIT', 'No hay ningún commit en HEAD: confirma tus cambios antes de publicar.');
-    push = { commit: head.stdout.toString('utf8').trim(), ref: branch };
+  } else {
+    gate = { passed: true, report: 'Compuerta no instalada (quality-gate.mjs, F0-008): publicado sin compuerta porque config.allow_publish_without_gate = true.' };
   }
+  const push = gate.passed ? { commit: tree.commit, ref: tree.branch } : undefined;
 
   const opArgs = {
     ticket_id: args.ticket_id,
     summary: args.summary,
     evidence: args.evidence,
     gate,
-    branch,
+    branch: tree.branch,
     ...(push ? { commit: push.commit } : {}),
     envelope_id: defaultIds().envelope(),
   };
@@ -318,31 +361,38 @@ async function toolPublish(args) {
     status: res.queued_offline ? 'pendiente (sin conexión)' : res.state.board.tickets[args.ticket_id].status,
     envelope_id: opArgs.envelope_id,
     to: caller === 'claude' ? 'gemini' : 'claude',
-    branch,
+    branch: tree.branch,
     commit: push?.commit ?? null,
+    worktree: tree.workRoot,
     ...(res.queued_offline
-      ? { queued_offline: true, message: 'Sin conexión: el handoff se guardó en el outbox y se enviará en la próxima sincronización.' }
+      ? { queued_offline: true, message: 'Sin conexión: el handoff se guardó en el outbox y se enviará en la próxima sincronización (la compuerta se repetirá entonces).' }
       : { message: 'Handoff publicado: la revisión queda en cola para el otro orquestador.' }),
   };
 }
 
 async function toolDispatch(to, args) {
   requireCaller('despachar un sobre');
-  requireArgs(args, ['ticket_id', 'intent', 'assigned_subagent']);
+  requireArgs(args, ['ticket_id', 'intent']);
   // Una sesión de Claude trabaja en un solo ticket (rama feat/<ID> o
   // VEKTOR_TICKET): no puede mover sobres ni estados de otros. Gemini coordina
   // varios tickets desde el checkout principal y no tiene esa restricción.
   if (caller === 'claude') checkActiveTicket(args.ticket_id);
+  // Quién recibe el sobre y qué contexto lee no lo decide quien llama: salen
+  // de la definición del ticket (read_context, solo un subconjunto).
+  const def = loadTicketDefinitions(root).defs[args.ticket_id];
+  if (!def) throw new ToolError('TICKET_NOT_DEFINED', `El ticket ${args.ticket_id} no está definido en las definiciones de tickets del bus.`);
+  const fixed = resolveDispatchFields(def, { to, intent: args.intent, assigned_subagent: args.assigned_subagent, read_context: args.read_context });
   const envelope = {
     envelope_id: defaultIds().envelope(),
     ticket_id: args.ticket_id,
     to,
     intent: args.intent,
-    assigned_subagent: args.assigned_subagent,
+    assigned_subagent: fixed.assigned_subagent,
     parent_envelope_id: args.parent_envelope_id ?? null,
+    read_context: fixed.read_context,
   };
   // allowed_files NO se acepta del llamante: sale de la definición del ticket.
-  for (const k of ['acceptance_criteria', 'findings', 'read_context']) if (args[k] !== undefined) envelope[k] = args[k];
+  for (const k of ['acceptance_criteria', 'findings']) if (args[k] !== undefined) envelope[k] = args[k];
   const res = await runOp(root, 'dispatch', { envelope }, { orchestrator: caller });
   const env = res.queued_offline ? null : res.state.queues[`to-${to}`].envelopes.find((e) => e.envelope_id === envelope.envelope_id);
   return {

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
-import { runOp, parseArgs } from '../bus.mjs';
+import { main, runOp, parseArgs } from '../bus.mjs';
 import { listOutbox, readState } from '../lib/git-state.mjs';
 import { BUS, MACHINE_A, MACHINE_B, cleanEnv, cleanupTemps, git, makeRepos, repoSnapshot } from './git-state-fixture.test.mjs';
 
@@ -30,7 +30,7 @@ function busAsync(root, args, env = {}) {
 
 describe('órdenes básicas', () => {
   test('init crea ops/state y es idempotente; status y board --json', () => {
-    const { roots, remote } = makeRepos();
+    const { roots, remote } = makeRepos({ state: false });
     const [a, b] = roots;
     const before = repoSnapshot(a);
     const r1 = bus(a, ['init']);
@@ -195,12 +195,27 @@ describe('sin red, outbox y circuito', () => {
     const agent = bus(a, ['reset-circuit', 'F0-DELTA-001', '--reason', 'x'], { CLAUDECODE: '1' });
     assert.equal(agent.code, 1);
     assert.match(agent.err, /HUMAN_ONLY.*CLAUDECODE/);
-    const ok = bus(a, ['reset-circuit', 'F0-DELTA-001', '--reason', 'revisado a mano']);
+    // Por CLI real no hay terminal interactiva: rechazado (F0-006b). Una persona
+    // en su terminal confirma tecleando el ID (TTY inyectada en main()).
+    const piped = bus(a, ['reset-circuit', 'F0-DELTA-001', '--reason', 'revisado a mano']);
+    assert.equal(piped.code, 1);
+    assert.match(piped.err, /HUMAN_ONLY/);
+    const human = (argv) => {
+      let out = '';
+      let err = '';
+      return main([...argv, '--root', a], {
+        stdout: { write: (s) => (out += s) },
+        stderr: { write: (s) => (err += s) },
+        env: cleanEnv(),
+        tty: { interactive: true, ask: async () => 'F0-DELTA-001' },
+      }).then((code) => ({ code, out, err }));
+    };
+    const ok = await human(['reset-circuit', 'F0-DELTA-001', '--reason', 'revisado a mano']);
     assert.equal(ok.code, 0, ok.err);
     const t = readState(a).state.board.tickets['F0-DELTA-001'];
     assert.equal(t.circuit_open, false);
     assert.equal(t.hops, 0);
-    const again = bus(a, ['reset-circuit', 'F0-DELTA-001', '--reason', 'otra vez']);
+    const again = await human(['reset-circuit', 'F0-DELTA-001', '--reason', 'otra vez']);
     assert.equal(again.code, 1);
     assert.match(again.err, /CIRCUIT_NOT_OPEN/);
   });

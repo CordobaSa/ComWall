@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { writeOutbox } from '../lib/git-state.mjs';
 import { localRoot } from '../lib/machine.mjs';
 import {
-  BUS, MACHINE_A, MACHINE_B, MCP, SCRIPTS, TICKETS, cleanEnv, cleanupTemps, git, makeRepos, tempDir, write,
+  BUS, MACHINE_A, MACHINE_B, MCP, SCRIPTS, TICKETS, TIME_FACTOR, cleanEnv, cleanupTemps, git, makeRepos, tempDir, write,
 } from './git-state-fixture.test.mjs';
 
 const servers = [];
@@ -64,7 +64,7 @@ function startServer(env, { script = MCP, cwd } = {}) {
     /** Envía un objeto tal cual y espera la respuesta con ese id (incluido null). */
     raw(obj, waitId = obj.id) {
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`sin respuesta a ${JSON.stringify(obj)} (stderr: ${stderr})`)), 60_000);
+        const timer = setTimeout(() => reject(new Error(`sin respuesta a ${JSON.stringify(obj)} (stderr: ${stderr})`)), 60_000 * TIME_FACTOR);
         waiting.set(JSON.stringify(waitId ?? null), (m) => {
           clearTimeout(timer);
           resolve(m);
@@ -111,6 +111,7 @@ function copyBus(root) {
 describe('protocolo', () => {
   test('ids string/number/null y de tipo inválido; notificaciones sin id no ejecutan nada', async () => {
     const { roots, remote } = makeRepos({ clones: 1 });
+    const stateBefore = git(remote, 'rev-parse', 'refs/heads/ops/state');
     const srv = startServer({ VEKTOR_REPO_ROOT: roots[0], VEKTOR_ORCHESTRATOR: 'claude' });
     assert.deepEqual((await srv.raw({ jsonrpc: '2.0', id: 0, method: 'ping' })).result, {});
     assert.deepEqual((await srv.raw({ jsonrpc: '2.0', id: -7, method: 'ping' })).result, {});
@@ -133,7 +134,7 @@ describe('protocolo', () => {
     srv.sendRaw(JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'claim_ticket', arguments: { ticket_id: 'F0-ALPHA-001' } } }));
     await srv.request('ping');
     assert.equal(srv.lines.length, before + 1, 'solo la respuesta al ping');
-    assert.equal(git(remote, 'for-each-ref', 'refs/heads/ops'), '', 'la notificación no reclamó nada');
+    assert.equal(git(remote, 'rev-parse', 'refs/heads/ops/state'), stateBefore, 'la notificación no reclamó nada');
     srv.close();
     assert.equal(await srv.exited, 0);
     assertOnlyJson(srv);
@@ -198,7 +199,7 @@ describe('stdout y remoto inaccesible', () => {
     const preload = join(tempDir('vektor-preload-'), 'ruido.mjs');
     writeFileSync(preload, "setTimeout(() => { process.stdout.write('ruido que no es JSON\\n'); console.log('más ruido'); }, 300);\n");
     const srv = startServer({ VEKTOR_REPO_ROOT: roots[0], NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
-    await new Promise((r) => setTimeout(r, 800));
+    await new Promise((r) => setTimeout(r, 800 * TIME_FACTOR));
     assert.deepEqual((await srv.request('ping')).result, {});
     srv.close();
     assert.equal(await srv.exited, 0);

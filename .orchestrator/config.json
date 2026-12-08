@@ -2,7 +2,7 @@
   "schema_version": 1,
   "state_branch": "ops/state",
   "remote": "origin",
-  "max_hops": 3,
+  "max_hops": 8,
   "max_gate_attempts": 3,
   "lease_hours": 4,
   "cas_max_retries": 5,
@@ -14,8 +14,12 @@
   },
   "gemini_transport": "agy",
   "allow_publish_without_gate": false,
+  "definitions_ref": "origin/develop",
   "bot_identity": {
     "name": "vektor-bus",
     "email": "vektor-bus@invalid"
+  },
+  "antigravity": {
+    "mcp_scope": "workspace"
   }
 }

@@ -7,14 +7,20 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUS = join(SCRIPTS, 'bus.mjs');
 export const MCP = join(SCRIPTS, 'agent-bus-mcp.mjs');
+/**
+ * Factor F de las pruebas con límites de tiempo (convención común): todo
+ * límite de tiempo de una prueba, nunca del código de producción, se
+ * multiplica por F. VEKTOR_TEST_TIME_FACTOR lo fija; en CI vale 3 por defecto.
+ */
+export const TIME_FACTOR = Number(process.env.VEKTOR_TEST_TIME_FACTOR) || (process.env.CI ? 3 : 1);
 export const MACHINE_A = 'm_aaaaaaaa';
 export const MACHINE_B = 'm_bbbbbbbb';
 
@@ -111,8 +117,11 @@ export function writeMachine(root, machineId, label = machineId) {
 /**
  * Remoto bare SHA-256 con develop (definiciones de tickets, config y
  * .gitignore del bus) y `clones` clones con identidades de máquina distintas.
+ * Con state (por defecto) el remoto ya tiene ops/state vacío, como tras
+ * `npm run bus:init`: solo init crea la rama (F0-006b). state: false deja el
+ * remoto sin ella.
  */
-export function makeRepos({ clones = 2, tickets = TICKETS, config = {}, baseName } = {}) {
+export function makeRepos({ clones = 2, tickets = TICKETS, config = {}, baseName, state = true } = {}) {
   let base = tempDir('vektor-bus-repo-');
   if (baseName) {
     // Carpeta con un nombre arbitrario (espacios, acentos) dentro de la temporal.
@@ -142,6 +151,7 @@ export function makeRepos({ clones = 2, tickets = TICKETS, config = {}, baseName
   git(seed, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'init');
   git(seed, 'remote', 'add', 'origin', remote);
   git(seed, 'push', '-q', 'origin', 'develop');
+  if (state) writeRawState(remote, validStateFiles(), { parent: null, message: 'bus: init ops/state' });
   const roots = [];
   const ids = [MACHINE_A, MACHINE_B, 'm_cccccccc', 'm_dddddddd'];
   for (let i = ids.length; i < clones; i++) ids.push(`m_${String(i).padStart(8, '0')}`);
@@ -155,6 +165,52 @@ export function makeRepos({ clones = 2, tickets = TICKETS, config = {}, baseName
     roots.push(root);
   }
   return { base, remote, seed, roots };
+}
+
+/**
+ * Copia los scripts del bus (sin pruebas ni compuerta real) y los esquemas a
+ * `<dir>/.orchestrator/`. Con `gate` (código fuente de un módulo) instala esa
+ * compuerta falsa como quality-gate.mjs. Devuelve las rutas de los scripts.
+ * Así las pruebas no dependen de que quality-gate.mjs exista en el repo.
+ */
+export function copyBusTo(dir, { gate } = {}) {
+  const scripts = join(dir, '.orchestrator', 'scripts');
+  cpSync(SCRIPTS, scripts, {
+    recursive: true,
+    filter: (src) => !src.split(sep).includes('__tests__') && basename(src) !== 'quality-gate.mjs',
+  });
+  cpSync(join(SCRIPTS, '..', 'schemas'), join(dir, '.orchestrator', 'schemas'), { recursive: true });
+  if (gate) writeFileSync(join(scripts, 'quality-gate.mjs'), gate);
+  return { scripts, mcp: join(scripts, 'agent-bus-mcp.mjs'), bus: join(scripts, 'bus.mjs') };
+}
+
+/**
+ * Código de una compuerta falsa: anota cada llamada (root, HEAD del árbol,
+ * allowed_files de la definición) en `logFile` y falla si existe
+ * <root>/GATE_FAIL.
+ */
+export function fakeGateSource(logFile) {
+  return [
+    "import { appendFileSync, existsSync } from 'node:fs';",
+    "import { execFileSync } from 'node:child_process';",
+    "import { join } from 'node:path';",
+    'export async function runGate({ root, ticketId, def }) {',
+    "  let head = null; try { head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch {}",
+    `  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ root, head, ticketId, allowed_files: def?.allowed_files ?? null }) + '\\n');`,
+    "  const fail = existsSync(join(root, 'GATE_FAIL'));",
+    "  return { passed: !fail, report: fail ? 'compuerta falsa: GATE_FAIL presente' : 'compuerta falsa: ok' };",
+    '}',
+    '',
+  ].join('\n');
+}
+
+/** Llamadas registradas por fakeGateSource. */
+export function gateCalls(logFile) {
+  try {
+    return readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
 }
 
 /**

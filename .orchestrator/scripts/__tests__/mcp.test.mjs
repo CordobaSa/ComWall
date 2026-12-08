@@ -7,7 +7,9 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 import { readState } from '../lib/git-state.mjs';
-import { MACHINE_A, MCP, cleanEnv, cleanupTemps, git, makeRepos, repoSnapshot, write } from './git-state-fixture.test.mjs';
+import {
+  MACHINE_A, MCP, TIME_FACTOR, cleanEnv, cleanupTemps, copyBusTo, git, makeRepos, repoSnapshot, tempDir, write,
+} from './git-state-fixture.test.mjs';
 
 const servers = [];
 after(() => {
@@ -15,9 +17,16 @@ after(() => {
   cleanupTemps();
 });
 
+/**
+ * Copia del bus SIN quality-gate.mjs: estas pruebas fijan el comportamiento
+ * sin compuerta aunque el repo ya tenga la de F0-008.
+ */
+let gatelessMcp;
+const noGate = () => (gatelessMcp ??= copyBusTo(tempDir('vektor-bus-sin-compuerta-')).mcp);
+
 /** Cliente mínimo: envía líneas JSON y empareja respuestas por id. */
-function startServer(env) {
-  const child = spawn(process.execPath, [MCP], { env: cleanEnv(env), stdio: ['pipe', 'pipe', 'pipe'] });
+function startServer(env, script = MCP) {
+  const child = spawn(process.execPath, [script], { env: cleanEnv(env), stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = [];
   const waiting = new Map();
   let stderr = '';
@@ -50,7 +59,7 @@ function startServer(env) {
     },
     request(method, params, id = nextId++) {
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`sin respuesta a ${method} (stderr: ${stderr})`)), 60_000);
+        const timer = setTimeout(() => reject(new Error(`sin respuesta a ${method} (stderr: ${stderr})`)), 60_000 * TIME_FACTOR);
         waiting.set(id, (m) => {
           clearTimeout(timer);
           resolve(m);
@@ -150,7 +159,7 @@ describe('herramientas sobre un repo real', () => {
     const { roots, remote } = makeRepos();
     const [a] = roots;
     const before = repoSnapshot(a);
-    const srv = startServer({ VEKTOR_REPO_ROOT: a, VEKTOR_ORCHESTRATOR: 'claude' });
+    const srv = startServer({ VEKTOR_REPO_ROOT: a, VEKTOR_ORCHESTRATOR: 'claude' }, noGate());
     await srv.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
     srv.notify('notifications/initialized');
 
@@ -254,7 +263,7 @@ describe('herramientas sobre un repo real', () => {
     git(a, 'add', '-A');
     git(a, 'commit', '-q', '-m', 'alpha');
     const head = git(a, 'rev-parse', 'HEAD');
-    const srv = startServer({ VEKTOR_REPO_ROOT: a, VEKTOR_ORCHESTRATOR: 'claude' });
+    const srv = startServer({ VEKTOR_REPO_ROOT: a, VEKTOR_ORCHESTRATOR: 'claude' }, noGate());
 
     // Desde la rama feat/F0-ALPHA-001 no se puede operar sobre otro ticket.
     const other = await srv.call('claim_ticket', { ticket_id: 'F0-DELTA-001' });

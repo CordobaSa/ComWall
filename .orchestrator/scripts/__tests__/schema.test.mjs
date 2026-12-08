@@ -223,7 +223,7 @@ describe('esquemas del bus', () => {
     const cfg = JSON.parse(readFileSync(join(SCHEMAS_DIR, '..', 'config.json'), 'utf8'));
     assert.deepEqual(validate('config', cfg), []);
     assert.equal(cfg.state_branch, 'ops/state');
-    assert.equal(cfg.max_hops, 3);
+    assert.equal(cfg.max_hops, 8); // 3 rondas de corrección (decisión del 2026-12-07)
     assert.equal(cfg.lease_hours, 4);
     assert.equal(cfg.cas_max_retries, 5);
     assert.equal(cfg.allow_publish_without_gate, false);

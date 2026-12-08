@@ -9,6 +9,9 @@
 // Archivos en la rama: board.json, queue/to-claude.json, queue/to-gemini.json,
 // handoffs/<TICKET>/<NNNN>.json. Cualquier otro archivo se conserva tal cual.
 //
+// Solo `npm run bus:init` crea (o restaura) la rama: cualquier otra escritura
+// sobre un remoto sin ops/state falla con STATE_MISSING.
+//
 // Sin red: las lecturas usan el último ref conocido (stale: true); las
 // publicaciones y despachos se guardan en .orchestrator/.local/outbox/ y se
 // reenvían en el siguiente commit o sync con éxito (ver writeOutbox y
@@ -23,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { PreconditionError, emptyState } from './board.mjs';
+import { DEFINITIONS_DIR, PreconditionError, emptyState, parseDefinitions } from './board.mjs';
 import { createLogger } from './log.mjs';
 import { localRoot } from './machine.mjs';
 import { SCRIPT_REPO_ROOT, toPosix } from './paths.mjs';
@@ -41,6 +44,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   gemini_transport: 'agy',
   allow_publish_without_gate: false,
   bot_identity: { name: 'vektor-bus', email: 'vektor-bus@invalid' },
+  // Cómo registra setup-machine el servidor agent-bus en Antigravity (plan 2.6, paso 7).
+  antigravity: { mcp_scope: 'workspace' },
+  // definitions_ref (p. ej. "origin/develop") no tiene valor por defecto: sin la
+  // clave, las definiciones de tickets se leen del árbol de trabajo.
 });
 
 const LOCAL_TIMEOUT_MS = 30_000;
@@ -107,6 +114,7 @@ export function loadConfig(root) {
     ...data,
     dispatch: { ...DEFAULT_CONFIG.dispatch, ...(data.dispatch || {}) },
     bot_identity: { ...DEFAULT_CONFIG.bot_identity, ...(data.bot_identity || {}) },
+    antigravity: { ...DEFAULT_CONFIG.antigravity, ...(data.antigravity || {}) },
   };
 }
 
@@ -182,11 +190,18 @@ function assertRepo(root) {
  * misma máquina tiene el candado del ref, espera y reintenta.
  */
 export function fetchState(root, cfg = loadConfig(root)) {
-  const ref = trackingRef(cfg);
+  return fetchBranch(root, cfg.remote, cfg.state_branch, trackingRef(cfg));
+}
+
+/**
+ * git fetch <remote> +refs/heads/<branch>:<ref> con la misma política que
+ * fetchState: { ok, missing, offline, message, last_known }.
+ */
+function fetchBranch(root, remote, branch, ref) {
   for (let i = 0; ; i++) {
     const r = runGit(
       root,
-      ['fetch', '--no-tags', '--no-write-fetch-head', '--quiet', cfg.remote, `+refs/heads/${cfg.state_branch}:${ref}`],
+      ['fetch', '--no-tags', '--no-write-fetch-head', '--quiet', remote, `+refs/heads/${branch}:${ref}`],
       { timeout: NETWORK_TIMEOUT_MS },
     );
     if (r.status === 0) return { ok: true, missing: false, offline: false };
@@ -201,8 +216,83 @@ export function fetchState(root, cfg = loadConfig(root)) {
     const hint = LOCAL_LOCK_RE.test(r.stderr)
       ? ' Otro proceso git de esta máquina mantiene el candado del ref; si no hay ninguno en marcha, borra el archivo .lock que indica el mensaje.'
       : '';
-    throw new GitError(`git fetch de ${cfg.state_branch} falló: ${r.stderr.trim()}${hint}`, { stderr: r.stderr });
+    throw new GitError(`git fetch de ${branch} falló: ${r.stderr.trim()}${hint}`, { stderr: r.stderr });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Definiciones de tickets desde un ref confirmado (config.definitions_ref)
+
+/** Formato admitido para definitions_ref: nombre de ref sin "..", espacios ni opciones. */
+export const DEFINITIONS_REF_RE = /^(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+
+/**
+ * Lee y valida las definiciones de tickets de `ref` (p. ej. "origin/develop"),
+ * nunca del árbol de trabajo: así un agente no puede ampliar los allowed_files
+ * de su propio ticket editando el contrato en su rama antes de publicar.
+ *
+ * Si `ref` empieza por el nombre de un remoto ("<remoto>/<rama>"), primero hace
+ * fetch de esa rama. Sin red usa el último ref conocido y lo avisa (stale y
+ * warning). Devuelve { defs, ref, sha, stale, warning }. Lanza GitError
+ * DEFINITIONS_REF_MISSING si el ref no existe y DefinitionsError si el
+ * contenido no es válido.
+ */
+export function loadDefinitionsFromRef(root, { config, ref, fetch = true } = {}) {
+  assertRepo(root);
+  const cfg = config ?? loadConfig(root);
+  const name = ref ?? cfg.definitions_ref;
+  if (typeof name !== 'string' || !DEFINITIONS_REF_RE.test(name)) {
+    throw new GitError(`definitions_ref no válido: ${JSON.stringify(name)}.`, { code: 'DEFINITIONS_REF_INVALID' });
+  }
+  const remotes = gitOk(root, ['remote']).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  const remote = remotes.find((r) => name.startsWith(`${r}/`));
+  const fullRef = remote ? `refs/remotes/${name}` : name;
+  let stale = !fetch;
+  let warning;
+  if (remote && fetch) {
+    const branch = name.slice(remote.length + 1);
+    const f = fetchBranch(root, remote, branch, fullRef);
+    if (f.missing) {
+      throw new GitError(
+        `El ref de definiciones ${name} no existe en el remoto "${remote}" (rama ${branch}). Revisa definitions_ref en .orchestrator/config.json.`,
+        { code: 'DEFINITIONS_REF_MISSING' },
+      );
+    }
+    if (f.offline) {
+      stale = true;
+      warning = `Sin conexión con "${remote}": las definiciones de tickets salen del último ${name} conocido en esta máquina.`;
+    }
+  }
+  const sha = readRef(root, fullRef);
+  if (!sha) {
+    throw new GitError(
+      `El ref de definiciones ${name} no existe en este repositorio${stale ? ' y no hay conexión para traerlo' : ''}. ` +
+        (remote ? `Ejecuta git fetch ${remote} con conexión.` : 'Revisa definitions_ref en .orchestrator/config.json.'),
+      { code: 'DEFINITIONS_REF_MISSING' },
+    );
+  }
+  const raw = gitOk(root, ['ls-tree', '-z', '--full-tree', sha, '--', `${DEFINITIONS_DIR}/`]);
+  const blobs = [];
+  for (const rec of raw.split('\0')) {
+    if (!rec) continue;
+    const tab = rec.indexOf('\t');
+    const [, type, objSha] = rec.slice(0, tab).split(' ');
+    const path = rec.slice(tab + 1);
+    const fileName = path.slice(DEFINITIONS_DIR.length + 1);
+    if (type === 'blob' && path.startsWith(`${DEFINITIONS_DIR}/`) && !fileName.includes('/') && fileName.endsWith('.json')) {
+      blobs.push({ name: fileName, sha: objSha });
+    }
+  }
+  let files = [];
+  if (blobs.length) {
+    const out = runGit(root, ['cat-file', '--batch'], { input: blobs.map((b) => b.sha).join('\n') + '\n' });
+    if (out.status !== 0) throw new GitError(`git cat-file falló: ${out.stderr.trim()}`, { stderr: out.stderr });
+    const parsed = parseCatFileBatch(out.stdout, blobs.length);
+    files = blobs.map((b, i) => ({ name: b.name, content: parsed[i].content }));
+  }
+  const defs = parseDefinitions(files);
+  if (warning) createLogger(root, 'git-state').warn(warning);
+  return { defs, ref: name, sha, stale, ...(warning ? { warning } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -357,18 +447,73 @@ export function readState(root, { fetch = true, config } = {}) {
  * cuando la rama de estado se borró allí. Solo crea la rama (nunca fuerza).
  * Devuelve { restored, ref }.
  */
-export function restoreState(root, { config } = {}) {
+export function restoreState(root, { config, from } = {}) {
   assertRepo(root);
   const cfg = config ?? loadConfig(root);
   const f = fetchState(root, cfg);
   if (f.offline) throw new GitError(`Sin conexión con el remoto "${cfg.remote}": ${f.message}`, { code: 'OFFLINE', offline: true });
-  if (!f.missing || !f.last_known) return { restored: false, ref: readRef(root, trackingRef(cfg)) };
-  readStateAt(root, f.last_known); // no se restaura un estado dañado
-  const pushed = pushCommit(root, cfg, f.last_known);
+  const source = from ?? f.last_known;
+  if (!f.missing || !source) return { restored: false, ref: readRef(root, trackingRef(cfg)) };
+  readStateAt(root, source); // no se restaura un estado dañado
+  const pushed = pushCommit(root, cfg, source);
   if (!pushed.ok) {
     throw new GitError(`No se pudo restaurar ${cfg.state_branch}: ${pushed.message}`, { code: pushed.offline ? 'OFFLINE' : 'RESTORE_FAILED', offline: !!pushed.offline });
   }
-  return { restored: true, ref: f.last_known };
+  const r = runGit(root, ['update-ref', trackingRef(cfg), source]);
+  if (r.status !== 0) createLogger(root, 'git-state').warn(`no se pudo actualizar ${trackingRef(cfg)} tras restaurar`, { stderr: r.stderr.trim() });
+  return { restored: true, ref: source };
+}
+
+/**
+ * Estados locales de los que init podría restaurar la rama de estado, en orden
+ * de preferencia: el ref de seguimiento y una rama local con el mismo nombre.
+ * Devuelve [{ ref, sha }].
+ */
+export function localStateCandidates(root, { config } = {}) {
+  const cfg = config ?? loadConfig(root);
+  const out = [];
+  for (const ref of [trackingRef(cfg), `refs/heads/${cfg.state_branch}`]) {
+    const sha = readRef(root, ref);
+    if (sha && !out.some((c) => c.sha === sha)) out.push({ ref, sha });
+  }
+  // La vista local (view.json) NO es candidata: es un archivo que cualquier
+  // proceso de la máquina puede escribir. Solo cuenta como indicio
+  // (stateHistoryHints), y entonces crear la rama vacía exige a una persona.
+  return out;
+}
+
+const VIEW_SHA_RE = /^[0-9a-f]{40,64}$/;
+
+/**
+ * Commits que la vista local recuerda (ref y last_known_ref), sin comprobar
+ * que existan. Un `git fetch --prune` (o fetch.prune) borra el ref de
+ * seguimiento cuando la rama desaparece del remoto: entonces la vista es el
+ * único rastro de que existió.
+ */
+function viewRefs(root) {
+  const out = [];
+  for (const file of [join(root, '.orchestrator', '.local', 'view.json'), join(localRoot(root), 'view.json')]) {
+    try {
+      const view = JSON.parse(readFileSync(file, 'utf8'));
+      for (const r of [view?.ref, view?.last_known_ref]) if (typeof r === 'string' && VIEW_SHA_RE.test(r) && !out.includes(r)) out.push(r);
+    } catch {
+      /* sin vista */
+    }
+  }
+  return out;
+}
+
+/**
+ * Indicios de que la rama de estado existió alguna vez en esta máquina aunque
+ * ya no haya ref local: refs locales y la vista materializada con un ref.
+ * Devuelve una lista de textos (vacía si no hay ninguno).
+ */
+export function stateHistoryHints(root, { config } = {}) {
+  const hints = localStateCandidates(root, { config }).map((c) => `ref local ${c.ref} (${c.sha.slice(0, 12)})`);
+  for (const ref of viewRefs(root)) {
+    if (!hints.some((h) => h.includes(ref.slice(0, 12)))) hints.push(`vista local del tablero materializada desde el commit ${ref.slice(0, 12)}`);
+  }
+  return [...new Set(hints)];
 }
 
 // ---------------------------------------------------------------------------
@@ -527,9 +672,15 @@ function advanceTrackingRef(root, cfg, commit, previous, log) {
  * primero (p. ej. el circuito abierto) y después se relanza el error.
  *
  * Devuelve { state, ref, commit, changed, attempts, replayed }.
- * Sin red lanza GitError con offline: true.
+ * Sin red lanza GitError con offline: true. Si la rama de estado no existe en
+ * el remoto lanza GitError STATE_MISSING (con la instrucción npm run bus:init),
+ * exista o no un ref local; solo con create: true (lo usa initBus) la crea.
  */
-export async function commitState(root, mutate, { message = 'bus: actualización de estado', config, replay, materialize = true } = {}) {
+export async function commitState(
+  root,
+  mutate,
+  { message = 'bus: actualización de estado', config, replay, materialize = true, create = false } = {},
+) {
   assertRepo(root);
   const cfg = config ?? loadConfig(root);
   const log = createLogger(root, 'git-state');
@@ -541,13 +692,20 @@ export async function commitState(root, mutate, { message = 'bus: actualización
       if (f.offline) {
         throw new GitError(`Sin conexión con el remoto "${cfg.remote}": ${f.message}`, { code: 'OFFLINE', offline: true });
       }
-      if (f.missing && f.last_known) {
-        // La rama existía (este clon la conoce) y ya no está: recrearla vacía
-        // borraría el tablero entero. Solo una persona decide restaurarla.
+      if (f.missing && !create) {
+        // Solo `npm run bus:init` (create: true) crea o restaura la rama de
+        // estado: si existió y se borró, recrearla vacía borraría el tablero
+        // entero, y si nunca existió, crearla es decisión de una persona.
+        if (f.last_known) {
+          throw new GitError(
+            `La rama ${cfg.state_branch} ya no existe en el remoto "${cfg.remote}" (su último estado conocido aquí es ${f.last_known.slice(0, 12)}). ` +
+              'No se recrea vacía para no perder el tablero. Para restaurarla desde ese estado, una persona debe ejecutar: npm run bus:init',
+            { code: 'STATE_MISSING' },
+          );
+        }
         throw new GitError(
-          `La rama ${cfg.state_branch} ya no existe en el remoto "${cfg.remote}" (su último estado conocido aquí es ${f.last_known.slice(0, 12)}). ` +
-            'No se recrea vacía para no perder el tablero. Para restaurarla desde ese estado: npm run bus -- init. ' +
-            `Si se borró a propósito para empezar de cero, borra antes el ref local en cada máquina: git update-ref -d ${trackingRef(cfg)}`,
+          `La rama ${cfg.state_branch} no existe en el remoto "${cfg.remote}". Ninguna operación la crea salvo init: ` +
+            'una persona debe ejecutar npm run bus:init y después repetir la operación.',
           { code: 'STATE_MISSING' },
         );
       }
@@ -797,8 +955,25 @@ export function materializeView(root, state, meta = {}) {
       if (!readdirSync(d).length) rmSync(d, { recursive: true, force: true });
     }
   }
+  // last_known_ref: último commit de la rama de estado que vio esta vista. Una
+  // lectura con la rama borrada en el remoto (ref null) NO lo pisa: es el
+  // rastro que init usa para restaurarla o, al menos, para pedir confirmación
+  // antes de crearla vacía (F0-006b, red team H5).
+  const viewFile = join(base, '.local', 'view.json');
+  let previous = null;
+  try {
+    previous = JSON.parse(readFileSync(viewFile, 'utf8'));
+  } catch {
+    previous = null;
+  }
+  const pick = (r) => (typeof r === 'string' && VIEW_SHA_RE.test(r) ? r : null);
+  const lastKnown = pick(meta.ref) ?? pick(previous?.last_known_ref) ?? pick(previous?.ref);
   writeAtomic(
-    join(base, '.local', 'view.json'),
-    JSON.stringify({ ref: meta.ref ?? null, stale: !!meta.stale, materialized_at: new Date().toISOString() }, null, 2) + '\n',
+    viewFile,
+    JSON.stringify(
+      { ref: meta.ref ?? null, last_known_ref: lastKnown, stale: !!meta.stale, materialized_at: new Date().toISOString() },
+      null,
+      2,
+    ) + '\n',
   );
 }

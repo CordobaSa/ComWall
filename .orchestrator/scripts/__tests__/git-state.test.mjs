@@ -29,8 +29,8 @@ const runBus = (root, ...args) =>
   spawnSync(process.execPath, [BUS, ...args, '--root', root], { encoding: 'utf8', env: cleanEnv() });
 
 describe('lectura y escritura en ops/state', () => {
-  test('sin rama ops/state: estado vacío; commitState la crea con plumbing y sin tocar el árbol', async () => {
-    const { roots, remote } = makeRepos();
+  test('sin rama ops/state: estado vacío; solo commitState({create}) (init) la crea, con plumbing y sin tocar el árbol', async () => {
+    const { roots, remote } = makeRepos({ state: false });
     const [a] = roots;
     const before = repoSnapshot(a);
     const r0 = readState(a);
@@ -38,7 +38,8 @@ describe('lectura y escritura en ops/state', () => {
     assert.equal(r0.ref, null);
     assert.deepEqual(r0.state.board.tickets, {});
 
-    const res = await commitState(a, claimMutate('F0-ALPHA-001', MACHINE_A), { message: 'prueba: claim' });
+    await assert.rejects(commitState(a, claimMutate('F0-ALPHA-001', MACHINE_A)), (err) => err.code === 'STATE_MISSING');
+    const res = await commitState(a, claimMutate('F0-ALPHA-001', MACHINE_A), { message: 'prueba: claim', create: true });
     assert.equal(res.changed, true);
     assert.equal(res.attempts, 1);
     assert.equal(res.commit.length, 64, 'hash SHA-256');
@@ -78,7 +79,7 @@ describe('lectura y escritura en ops/state', () => {
     const second = await commitState(a, claimMutate('F0-DELTA-001', MACHINE_A));
     assert.equal(git(remote, 'rev-parse', 'ops/state^'), first.commit);
     assert.equal(git(remote, 'rev-parse', 'ops/state'), second.commit);
-    assert.equal(git(remote, 'rev-list', '--count', 'ops/state'), '2');
+    assert.equal(git(remote, 'rev-list', '--count', 'ops/state'), '3', 'init del fixture + dos reclamos');
   });
 
   test('push rechazado por otra máquina: reintento CAS sobre el estado nuevo', async () => {
@@ -153,6 +154,7 @@ describe('lectura y escritura en ops/state', () => {
 
   test('un estado que no cumple los esquemas no se publica', async () => {
     const { roots, remote } = makeRepos();
+    const before = git(remote, 'rev-parse', 'refs/heads/ops/state');
     await assert.rejects(
       commitState(roots[0], (s) => {
         s.board.tickets['F0-ALPHA-001'] = { status: 'inventado' };
@@ -160,7 +162,7 @@ describe('lectura y escritura en ops/state', () => {
       }),
       (err) => err instanceof GitError && err.code === 'STATE_INVALID' && /board\.json/.test(err.message),
     );
-    assert.equal(spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/ops/state'], { cwd: remote }).status, 1);
+    assert.equal(git(remote, 'rev-parse', 'refs/heads/ops/state'), before, 'ops/state no cambió');
   });
 
   test('archivos ajenos al formato en ops/state se conservan', async () => {

@@ -145,7 +145,9 @@ describe('outbox', () => {
       ctx: { machine_id: MACHINE_A, orchestrator: 'claude', actor: 'claude' },
       push: { commit: mine, ref: 'feat/F0-ALPHA-001' },
     });
-    const res = await runOp(a, 'claim', { ticket_id: 'F0-DELTA-001' }, { orchestrator: 'claude' });
+    // Compuerta de prueba en verde (F0-006b la repite antes de reenviar un publish).
+    const passGate = async () => async () => ({ passed: true, report: 'ok' });
+    const res = await runOp(a, 'claim', { ticket_id: 'F0-DELTA-001' }, { orchestrator: 'claude', loadGate: passGate });
     assert.equal(res.state.board.tickets['F0-DELTA-001'].status, 'claimed');
     assert.equal(listOutbox(a).length, 0);
     const rejected = readdirSync(join(localRoot(a), 'outbox', 'rejected'));

@@ -25,6 +25,23 @@
     },
     "gemini_transport": { "type": "string", "enum": ["agy", "api"] },
     "allow_publish_without_gate": { "type": "boolean" },
+    "definitions_ref": {
+      "description": "Ref confirmado del que el bus lee las definiciones de tickets (p. ej. origin/develop). Sin la clave, se leen del árbol de trabajo.",
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+    },
+    "antigravity": {
+      "description": "Integración con Antigravity; la lee setup-machine.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mcp_scope": {
+          "description": "workspace: .agents/mcp_config.json del repo; global: bloque agent-bus en ~/.gemini/config/mcp_config.json.",
+          "type": "string",
+          "enum": ["workspace", "global"]
+        }
+      }
+    },
     "bot_identity": {
       "type": "object",
       "required": ["name", "email"],

@@ -717,6 +717,63 @@ export function publishHandoff(state, defs, args, ctx) {
 }
 
 /**
+ * Subagente que debe recibir un sobre hacia `to` con `intent`, según la
+ * definición del ticket, o null si la definición no lo fija:
+ *  - a Gemini con intent review: siempre su revisor (vektor-architect);
+ *  - a Claude: el assigned_subagent del ticket si es de Claude; si el ticket
+ *    es de Gemini, el revisor de Claude (db-qa-gatekeeper).
+ */
+export function expectedSubagent(def, to, intent) {
+  if (to === 'gemini') return intent === 'review' ? REVIEWER.gemini : null;
+  if (to === 'claude') return SUBAGENTS.claude.includes(def?.assigned_subagent) ? def.assigned_subagent : REVIEWER.claude;
+  return null;
+}
+
+/**
+ * Campos de un sobre que NO decide quien llama (dispatch_to_* del servidor
+ * MCP): assigned_subagent se fija con expectedSubagent (si quien llama envía
+ * otro, BAD_ARGUMENT) y read_context debe ser un subconjunto exacto del
+ * read_context de la definición (vacío u omitido: el de la definición).
+ * Devuelve { assigned_subagent, read_context }.
+ */
+export function resolveDispatchFields(def, { to, intent, assigned_subagent, read_context } = {}) {
+  const id = def?.id ?? '(sin definición)';
+  const expected = expectedSubagent(def, to, intent);
+  let subagent = assigned_subagent ?? null;
+  if (expected) {
+    if (subagent !== null && subagent !== expected) {
+      throw new PreconditionError(
+        'BAD_ARGUMENT',
+        `assigned_subagent no válido: un sobre ${intent} de ${id} hacia ${to} lo recibe siempre ${expected} (según la definición del ticket), no ${JSON.stringify(subagent)}. ` +
+          'Omite assigned_subagent o pon ese valor.',
+        { details: { expected, received: subagent } },
+      );
+    }
+    subagent = expected;
+  } else if (!subagent) {
+    throw new PreconditionError('BAD_ARGUMENT', `Falta assigned_subagent: indica qué subagente de ${to} hará el trabajo (${(SUBAGENTS[to] ?? []).join(', ')}).`);
+  }
+  const allowed = [...(def?.read_context ?? [])];
+  let context = allowed;
+  if (read_context !== undefined && read_context !== null) {
+    if (!Array.isArray(read_context)) throw new PreconditionError('BAD_ARGUMENT', 'read_context debe ser una lista de rutas.');
+    if (read_context.length) {
+      const outside = read_context.filter((p) => !allowed.includes(p));
+      if (outside.length) {
+        throw new PreconditionError(
+          'BAD_ARGUMENT',
+          `read_context no válido: ${outside.map((p) => JSON.stringify(p)).join(', ')} no está en el read_context de la definición de ${id} ` +
+            `(${allowed.length ? allowed.join(', ') : 'vacío'}). Solo se admite un subconjunto; para ampliarlo, edita el contrato del ticket.`,
+          { details: { outside, allowed } },
+        );
+      }
+      context = [...new Set(read_context)];
+    }
+  }
+  return { assigned_subagent: subagent, read_context: context };
+}
+
+/**
  * Valida y encola un sobre. args: { envelope: { envelope_id?, ticket_id, to, intent,
  * assigned_subagent, parent_envelope_id?, allowed_files?, read_context?,
  * acceptance_criteria?, findings?, hop_count?, attempt?, branch?, base_ref? } }.
@@ -911,21 +968,38 @@ export class DefinitionsError extends Error {
   }
 }
 
+/** Carpeta de las definiciones de tickets, relativa a la raíz del repo y con '/'. */
+export const DEFINITIONS_DIR = '.orchestrator/contracts/tickets';
+
 /**
- * Lee y valida .orchestrator/contracts/tickets/*.json de `root`.
- * Devuelve { <ID>: definición } con depends_on y read_context normalizados a [].
+ * Lee y valida .orchestrator/contracts/tickets/*.json del ÁRBOL DE TRABAJO de
+ * `root`. Devuelve { <ID>: definición } con depends_on y read_context
+ * normalizados a []. Para leerlas de un ref confirmado (config.definitions_ref)
+ * usa loadDefinitionsFromRef de git-state.mjs.
  */
 export function loadDefinitions(root) {
-  const dir = join(root, '.orchestrator', 'contracts', 'tickets');
+  const dir = join(root, ...DEFINITIONS_DIR.split('/'));
+  if (!existsSync(dir)) return {};
+  const files = readdirSync(dir)
+    .filter((x) => x.endsWith('.json'))
+    .map((f) => ({ name: f, content: readFileSync(join(dir, f), 'utf8') }));
+  return parseDefinitions(files);
+}
+
+/**
+ * Valida y combina archivos de definiciones ya leídos: [{ name, content }]
+ * (name = nombre del archivo dentro de DEFINITIONS_DIR). Función pura.
+ * Lanza DefinitionsError con todos los problemas encontrados.
+ */
+export function parseDefinitions(files) {
   const defs = {};
-  if (!existsSync(dir)) return defs;
   const problems = [];
   const origin = {};
-  for (const f of readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) {
-    const rel = `.orchestrator/contracts/tickets/${f}`;
+  for (const { name: f, content } of [...files].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0))) {
+    const rel = `${DEFINITIONS_DIR}/${f}`;
     let data;
     try {
-      data = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+      data = JSON.parse(content);
     } catch (err) {
       problems.push(`${rel}: JSON no válido (${err.message})`);
       continue;
