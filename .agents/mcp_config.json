@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agent-bus": {
+      "command": "node",
+      "args": [".orchestrator/scripts/agent-bus-mcp.mjs"],
+      "env": {
+        "VEKTOR_ORCHESTRATOR": "gemini"
+      }
+    }
+  }
+}

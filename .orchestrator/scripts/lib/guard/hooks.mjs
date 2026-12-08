@@ -10,7 +10,16 @@ import {
   allMatch, commandViolations, contentViolations, formatViolation, introducedViolations, jargonIn,
   pathViolations, r2Violations, r3NameViolations, r3PatternViolations, violation,
 } from './rules.mjs';
-import { IS_WINDOWS, pathMatches, resolveTarget } from './target.mjs';
+import { IS_WINDOWS, isNetworkOrDevicePath, pathMatches, resolveTarget } from './target.mjs';
+
+/**
+ * Directorio local utilizable para buscar la raíz del repo, o null. Una ruta
+ * de red o de dispositivo nunca se consulta en disco (puede tardar segundos):
+ * se trata como si no hubiera llegado.
+ */
+function localDir(p) {
+  return typeof p === 'string' && p.trim() !== '' && !isNetworkOrDevicePath(p) ? p : null;
+}
 
 const IS_DARWIN = process.platform === 'darwin';
 
@@ -163,7 +172,7 @@ export function evaluateClaude(input, { cfg, env = process.env, win = IS_WINDOWS
   const tool = input.tool_name;
   if (typeof tool !== 'string') throw new Error('falta tool_name en el stdin del hook');
   const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-  const cwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd : null;
+  const cwd = localDir(input.cwd);
   const agentType = typeof input.agent_type === 'string' && input.agent_type.trim() ? input.agent_type.trim() : null;
   const strict = env.VEKTOR_STRICT === '1';
   const hasEnvTicket = env.VEKTOR_TICKET !== undefined && env.VEKTOR_TICKET !== '';
@@ -191,7 +200,7 @@ export function evaluateClaude(input, { cfg, env = process.env, win = IS_WINDOWS
 
   const rawPath = tool === 'NotebookEdit' ? ti.notebook_path : ti.file_path;
   if (typeof rawPath !== 'string' || rawPath.trim() === '') throw new Error(`${tool} sin ruta de destino en tool_input`);
-  const fileDir = isAbsolute(rawPath) ? dirname(rawPath) : null;
+  const fileDir = isAbsolute(rawPath) ? localDir(dirname(rawPath)) : null;
   ctx.root = (cwd && findGitRoot(cwd)) || (fileDir && findGitRoot(fileDir)) || null;
   ctx.baseDir = cwd || ctx.root || fileDir;
 
@@ -287,9 +296,9 @@ export function evaluateGemini(input, { cfg, env = process.env, win = IS_WINDOWS
   if (busCall) pathStrings = pathStrings.filter((s) => PATH_KEYS.has(s.key.toLowerCase()));
   const missingTarget = pathStrings.length === 0 && !readOnlyTool && name !== 'run_command' && !busCall && WRITE_LIKE_NAME.test(effectiveName);
 
-  const workspace = Array.isArray(input.workspacePaths) && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0].trim() ? input.workspacePaths[0] : null;
-  const cwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd : workspace;
-  const firstAbs = pathStrings.map((s) => s.value).find((v) => isAbsolute(v));
+  const workspace = Array.isArray(input.workspacePaths) ? localDir(input.workspacePaths[0]) : null;
+  const cwd = localDir(input.cwd) || workspace;
+  const firstAbs = pathStrings.map((s) => s.value).find((v) => isAbsolute(v) && !isNetworkOrDevicePath(v));
   const root = (cwd && findGitRoot(cwd)) || (workspace && findGitRoot(workspace)) || (firstAbs && findGitRoot(dirname(firstAbs))) || null;
 
   const ctx = {

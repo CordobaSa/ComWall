@@ -106,7 +106,13 @@
         { "pattern": ".orchestrator/scripts/lib/{paths,glob}.mjs", "fix": "El guardrail importa estas librerías: solo las cambia una persona. Describe el cambio en tu handoff." },
         { "pattern": "{.gitleaks.toml,.gitleaksignore}", "fix": "Las excepciones del detector de secretos solo las cambia una persona. Describe el caso en tu handoff." },
         { "pattern": ".github/workflows/**", "fix": "Los workflows de CI y despliegue solo los cambia una persona. Describe el cambio en tu handoff." },
-        { "pattern": ".orchestrator/.local/**", "fix": "Identidad de máquina, registros y outbox del bus: solo los escribe el bus. Usa las herramientas mcp__agent-bus__* o npm run bus." }
+        { "pattern": ".orchestrator/.local/**", "fix": "Identidad de máquina, registros y outbox del bus: solo los escribe el bus. Usa las herramientas mcp__agent-bus__* o npm run bus." },
+        { "pattern": ".orchestrator/scripts/**", "fix": "Los scripts del orquestador (bus, guardrail, compuerta, hooks, despacho) se ejecutan sin preguntar: solo los cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".orchestrator/config.json", "fix": "La configuración del orquestador fija límites del bus y del despacho: solo la cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".orchestrator/templates/**", "fix": "Las plantillas son las instrucciones que el bus da a cada agente: solo las cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".orchestrator/schemas/**", "fix": "Los esquemas validan sobres, tableros y veredictos del bus: solo los cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".claude/agents/**", "fix": "Las definiciones de agentes fijan sus herramientas y permisos: solo las cambia una persona. Describe el cambio en tu handoff." },
+        { "pattern": ".agents/agents/**", "fix": "Las definiciones de agentes fijan sus herramientas y permisos: solo las cambia una persona. Describe el cambio en tu handoff." }
       ]
     },
     "R7": {

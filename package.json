@@ -25,6 +25,7 @@
     "ticket:resume": "node .orchestrator/scripts/ticket-resume.mjs",
     "worktrees:prune": "node .orchestrator/scripts/worktrees-prune.mjs",
     "dispatch:run": "node .orchestrator/scripts/dispatch-runner.mjs",
-    "review:gemini": "node .orchestrator/scripts/gemini-review.mjs"
+    "review:gemini": "node .orchestrator/scripts/gemini-review.mjs",
+    "validate:orchestrator": "node .orchestrator/scripts/validate-orchestrator.mjs"
   }
 }

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agent-bus": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/.orchestrator/scripts/agent-bus-mcp.mjs"],
+      "env": {
+        "VEKTOR_ORCHESTRATOR": "claude"
+      }
+    }
+  }
+}

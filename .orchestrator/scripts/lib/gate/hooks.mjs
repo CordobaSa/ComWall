@@ -69,6 +69,23 @@ export function stopDecision(input, { env = process.env } = {}) {
 }
 
 /**
+ * Entorno del dispatch-handoff que lanza TaskCompleted: el de este hook sin
+ * las variables CLAUDE* (CLAUDECODE, CLAUDE_PROJECT_DIR, CLAUDE_CODE_*…) ni
+ * VEKTOR_ENVELOPE_ID, con cualquier combinación de mayúsculas. El hook corre
+ * dentro de una sesión de Claude Code de un ticket concreto; el despacho
+ * atiende a toda la máquina y no debe heredar esa identidad.
+ */
+export function notifyEnv(env = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) continue;
+    if (/^CLAUDE/i.test(k) || k.toUpperCase() === 'VEKTOR_ENVELOPE_ID') continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
  * TaskCompleted: lanza dispatch-handoff.mjs desacoplado si existe. Nunca
  * bloquea ni espera. Devuelve { launched, reason }.
  */
@@ -87,6 +104,7 @@ export function notifyGemini(input, { scriptsDir, env = process.env } = {}) {
     stdio: 'ignore',
     windowsHide: true,
     shell: false,
+    env: notifyEnv(env),
   });
   child.on('error', () => {});
   child.unref();

@@ -44,17 +44,30 @@ export function pathMatches(rel, patterns, ci = CASE_INSENSITIVE_FS) {
   return false;
 }
 
+/**
+ * true si la ruta es de red o de dispositivo: empieza por dos barras de
+ * cualquier tipo (\\host\..., //host/..., \\?\..., \\.\...). Se decide solo
+ * por el texto, sin tocar el disco: comprobar si existe una ruta de red puede
+ * tardar segundos (resolución del nombre, SMB) y agotar el presupuesto del
+ * hook, y en Antigravity un hook que agota su tiempo deja pasar la escritura.
+ */
+export function isNetworkOrDevicePath(raw) {
+  return typeof raw === 'string' && /^[\\/]{2}/.test(raw);
+}
+
 /** Problemas de forma de una ruta en bruto (lista vacía si es aceptable). */
 export function pathShapeProblems(raw, win = IS_WINDOWS) {
   const problems = [];
   if (typeof raw !== 'string' || raw.trim() === '') return ['ruta vacía o no textual'];
   if (raw.includes('\0')) problems.push('contiene un byte nulo');
   if (/^[\\/]{2}[?.][\\/]/.test(raw)) problems.push('usa un prefijo de dispositivo (\\\\?\\ o \\\\.\\)');
+  // \\servidor\recurso o //servidor/recurso (también \\localhost\C$\...): el
+  // mismo archivo con otra forma de ruta. En macOS/Linux "//x" tampoco es una
+  // ruta canónica (POSIX deja su significado a cada sistema).
+  else if (isNetworkOrDevicePath(raw)) problems.push('es una ruta de red (UNC)');
   const segments = raw.split(/[\\/]+/);
   if (segments.includes('..')) problems.push("contiene segmentos '..'");
   if (win) {
-    // \\servidor\recurso (también \\localhost\C$\...): el mismo archivo con otra forma de ruta.
-    if (/^[\\/]{2}(?![?.][\\/])/.test(raw)) problems.push('es una ruta de red (UNC)');
     if (raw.includes('/') && raw.includes('\\')) problems.push("mezcla barras '/' y '\\'");
     if (/^[A-Za-z]:(?![\\/])/.test(raw)) problems.push('es relativa a una unidad (C:archivo)');
     const rest = raw.replace(/^[A-Za-z]:/, '').replace(/^[\\/]{2}[?.][\\/]/, '');
@@ -115,6 +128,14 @@ export function commonGitDir(root) {
 export function resolveTarget(rawPath, baseDir, root, { win = IS_WINDOWS } = {}) {
   const problems = pathShapeProblems(rawPath, win);
   if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.includes('\0')) {
+    return { abs: null, problems, candidates: [] };
+  }
+  // Ruta de red o de dispositivo: se rechaza (R0, ya en problems) ANTES de
+  // cualquier acceso al disco. Lo mismo si la base contra la que se resolvería
+  // una ruta relativa es de red.
+  if (isNetworkOrDevicePath(rawPath)) return { abs: null, problems, candidates: [] };
+  if (!isAbsolute(rawPath) && (isNetworkOrDevicePath(baseDir) || isNetworkOrDevicePath(root))) {
+    problems.push('es relativa a una carpeta de red (UNC)');
     return { abs: null, problems, candidates: [] };
   }
   // Una ruta relativa se resuelve contra baseDir (el cwd del hook) y, si es

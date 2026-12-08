@@ -40,7 +40,9 @@ export const TOOLS = [
  * - agy: AGY_BIN, PATH, luego <home>/.gemini/bin/agy(.exe) (en Windows solo .exe).
  * Si no se encuentra, puede traer `detail` y `hint` propios.
  * - wrangler: <root>/node_modules/.bin, luego PATH.
- * - gh: PATH.
+ * - gh: PATH y, en Windows, sus carpetas de instalación por defecto (ver
+ *   ghDefaultDirs): el instalador de GitHub CLI no siempre lo añade al PATH
+ *   de una sesión ya abierta.
  */
 export function detectTool(id, { env = process.env, platform = process.platform, home, root } = {}) {
   const tool = TOOLS.find((t) => t.id === id);
@@ -90,7 +92,49 @@ export function detectTool(id, { env = process.env, platform = process.platform,
     const p = executableAt(join(home, '.gemini', 'bin', 'agy'), launchOnly ? exeOnly : { env, platform });
     if (p) return found(p, '~/.gemini/bin');
   }
+  if (id === 'gh' && win) {
+    for (const { dir, where } of ghDefaultDirs({ env, home })) {
+      const p = executableAt(join(dir, 'gh.exe'), { env, platform });
+      if (p) return found(p, where);
+    }
+  }
   return { ...tool, found: false, path: null, where: null };
+}
+
+/**
+ * Carpetas de instalación por defecto de GitHub CLI en Windows, en orden:
+ *   %ProgramFiles%\GitHub CLI y %ProgramW6432%\GitHub CLI (MSI/winget por máquina),
+ *   %ProgramFiles(x86)%\GitHub CLI,
+ *   %LOCALAPPDATA%\Programs\GitHub CLI (instalación por usuario).
+ * Las rutas salen del entorno recibido, nunca de valores fijos.
+ *
+ * Con VEKTOR_HOME (carpeta personal simulada, la usan las pruebas para no
+ * tocar la máquina real) solo se mira <home>\AppData\Local\Programs\GitHub CLI:
+ * las carpetas del sistema pertenecen a la máquina real, no a la simulada.
+ */
+export function ghDefaultDirs({ env = process.env, home } = {}) {
+  const sandbox = envGet(env, 'VEKTOR_HOME');
+  if (sandbox) {
+    const base = home || sandbox;
+    return [{ dir: join(base, 'AppData', 'Local', 'Programs', 'GitHub CLI'), where: '%LOCALAPPDATA%\\Programs\\GitHub CLI' }];
+  }
+  const out = [];
+  const seen = new Set();
+  const add = (base, sub, where) => {
+    if (!base || typeof base !== 'string' || !base.trim()) return;
+    // Nunca una ruta de red: comprobarla podría tardar segundos.
+    if (/^[\\/]{2}/.test(base)) return;
+    const dir = join(base, ...sub);
+    const key = dir.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ dir, where });
+  };
+  add(envGet(env, 'ProgramFiles'), ['GitHub CLI'], '%ProgramFiles%\\GitHub CLI');
+  add(envGet(env, 'ProgramW6432'), ['GitHub CLI'], '%ProgramFiles%\\GitHub CLI');
+  add(envGet(env, 'ProgramFiles(x86)'), ['GitHub CLI'], '%ProgramFiles(x86)%\\GitHub CLI');
+  add(envGet(env, 'LOCALAPPDATA'), ['Programs', 'GitHub CLI'], '%LOCALAPPDATA%\\Programs\\GitHub CLI');
+  return out;
 }
 
 /**
