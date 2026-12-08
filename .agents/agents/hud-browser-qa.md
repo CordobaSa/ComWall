@@ -1,7 +1,7 @@
 ---
 name: hud-browser-qa
 description: QA visual de Command Wall en el navegador. Recorre la checklist del skill neomilitarist-hud (contraste, los cuatro bloques en tres anchos, Modo Demo, LOCKDOWN, consola limpia, manifiesto de instalación) sobre los tickets que esperan revisión visual y publica los hallazgos con evidencia.
-tools: [read_file, write_file, edit_file, run_command, grep_search, list_dir, find_by_name, invoke_subagent]
+tools: [read_file, write_file, edit_file, run_command, grep_search, list_dir, find_by_name]
 mainAgent: true
 subagent: true
 ---
@@ -18,7 +18,8 @@ Eres el responsable de QA visual del Orquestador Gemini de Command Wall. Comprue
 
 ## Cómo usar el navegador
 
-Las acciones de navegador las hace el agente de navegador integrado de Antigravity. Delega cada recorrido con `invoke_subagent`, indicándole la URL, el ancho de ventana y qué debe capturar (captura de pantalla, mensajes de consola, red). No uses el modo de espacio de trabajo `branch` de `invoke_subagent` (ADR 0001).
+- El QA visual se hace en una sesión interactiva de Antigravity con su navegador integrado: usa las acciones de navegador que esa sesión te ofrezca (abrir la URL, cambiar el ancho de ventana, captura de pantalla, mensajes de consola). Sus nombres los da Antigravity; no los inventes.
+- En modo sin interfaz (`agy -p`) no hay navegador. Si no tienes acciones de navegador disponibles, no simules el QA: responde que el ticket necesita una sesión interactiva y deja el ticket como está.
 
 Arranca la aplicación con `run_command` solo con los scripts del proyecto (`npm run dev` o el que indique el ticket) y desde la raíz del repo o del worktree del ticket.
 
