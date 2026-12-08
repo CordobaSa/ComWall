@@ -16,6 +16,9 @@
     "bus": "node .orchestrator/scripts/bus.mjs",
     "bus:init": "node .orchestrator/scripts/bus.mjs init",
     "bus:sync": "node .orchestrator/scripts/bus.mjs sync",
-    "bus:status": "node .orchestrator/scripts/bus.mjs status"
+    "bus:status": "node .orchestrator/scripts/bus.mjs status",
+    "session:start": "node .orchestrator/scripts/session-sync.mjs --agent cli",
+    "session:end": "node .orchestrator/scripts/session-end.mjs",
+    "gate": "node .orchestrator/scripts/quality-gate.mjs --ticket"
   }
 }

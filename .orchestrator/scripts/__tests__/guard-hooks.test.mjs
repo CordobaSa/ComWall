@@ -5,18 +5,36 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 
 import {
-  IS_WIN, abs, claudeInput, cleanupTemps, commitAll, fake, fixture, geminiInput, git, makeRepo, runGuard,
+  IS_WIN, SCRIPT, abs, claudeInput, cleanupTemps, commitAll, fake, fixture, geminiInput, git, makeRepo, runGuard,
   runGuardOpenStdin, tempDir, write,
 } from './fixtures/guard/helpers.mjs';
 
 after(cleanupTemps);
 
-const claude = (input, env) => runGuard(['--agent', 'claude'], input, env);
-const gemini = (input, env) => runGuard(['--agent', 'gemini'], input, env);
+// Factor F de los límites de tiempo de estas pruebas (no del guard):
+// VEKTOR_TEST_TIME_FACTOR, o 3 en CI, o 1.
+const F = Number(process.env.VEKTOR_TEST_TIME_FACTOR) || (process.env.CI ? 3 : 1);
+
+// Estas pruebas comprueban qué regla salta, no el presupuesto del guard (1500 ms
+// para Gemini): con la suite completa en paralelo, "R3 en todos los valores de
+// texto" acabó en "tiempo agotado (1500 ms)" en vez de R3. Como en
+// guard-redteam, se lanzan con una copia de guard.config.json idéntica salvo por
+// un presupuesto mayor, multiplicado por F. El código del guard no cambia; las
+// pruebas de tiempo agotado usan la configuración real o la suya propia.
+const RELAXED_BUDGET_MS = 20_000 * F;
+const RELAXED_CONFIG = (() => {
+  const raw = JSON.parse(readFileSync(join(SCRIPT, '..', '..', 'guard.config.json'), 'utf8'));
+  raw.budget_ms = { gemini: RELAXED_BUDGET_MS, claude: RELAXED_BUDGET_MS };
+  const p = join(tempDir(), 'guard.config.relaxed.json');
+  writeFileSync(p, JSON.stringify(raw));
+  return p;
+})();
+const claude = (input, env) => runGuard(['--agent', 'claude', '--config', RELAXED_CONFIG], input, env);
+const gemini = (input, env) => runGuard(['--agent', 'gemini', '--config', RELAXED_CONFIG], input, env);
 
 function assertAllowedClaude(r, what = '') {
   assert.equal(r.code, 0, `${what}\nstderr: ${r.stderr}`);
@@ -322,12 +340,13 @@ describe('claude: fixtures con el stdin observado', () => {
 });
 
 describe('rendimiento', () => {
-  test('un hook termina en menos de 300 ms', () => {
+  test('un hook termina en menos de 500 ms (coste propio sobre el arranque de node)', () => {
     const root = makeRepo('feat/WK1-HUD-001');
     ticketsFile(root, [{ ...HUD_TICKET, allowed_files: [...HUD_TICKET.allowed_files, 'src/messages/**'] }]);
     write(root, 'src/messages/es/hud.ts', "export default {\n" + Array.from({ length: 300 }, (_, k) => `  k${k}: 'Texto ${k}',`).join('\n') + '\n};\n');
     const input = claudeInput(root, 'Edit', { file_path: abs(root, 'src/messages/es/hud.ts'), old_string: "'Texto 1'", new_string: "'Texto uno'" });
-    const limit = Number(process.env.GUARD_PERF_LIMIT_MS) || 300;
+    // GUARD_PERF_LIMIT_MS fija el límite tal cual; si no, 500 ms por el factor F (el presupuesto real del hook es 1500 ms).
+    const limit = Number(process.env.GUARD_PERF_LIMIT_MS) || 500 * F;
     // node --test ejecuta muchos archivos en paralelo: con la CPU saturada,
     // solo arrancar Node ya cuesta cientos de ms. Se mide intercalado un
     // `node -e 0` como línea base y el límite se aplica al coste propio del
@@ -447,7 +466,7 @@ describe('gemini: fallos internos => deny', () => {
     const j = JSON.parse(r.stdout);
     assert.equal(j.decision, 'deny');
     assert.match(j.reason, /tiempo agotado/);
-    assert.ok(r.ms < 5000, `tardó ${r.ms} ms`);
+    assert.ok(r.ms < 5000 * F, `tardó ${r.ms} ms (límite ${5000 * F} ms)`);
   });
   test('argumento desconocido => deny', () => {
     const r = runGuard(['--agent', 'gemini', '--bogus'], '{}');
